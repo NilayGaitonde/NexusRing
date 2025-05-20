@@ -1,0 +1,18 @@
+syntax = "proto3";
+
+// message NodeIDs{
+//     message NodeID{
+//         string nodeUuid = 1;
+//         float timestep = 2;
+//         int64 seqnNumber = 3; 
+//     }
+
+//     repeated NodeID nodeIds = 1;
+// }
+message NodeID{
+    string nodeUuid = 1;
+    float timestep = 2;
+    int64 seqnNumber = 3; 
+}
+
+// protoc --proto_path=/Users/nilaygaitonde/Documents/Projects/NexusRing/sandbox --python_out=/Users/nilaygaitonde/Documents/Projects/NexusRing/sandbox /Users/nilaygaitonde/Documents/Projects/NexusRing/sandbox/test.proto
