@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\ntest.proto\"@\n\x06NodeID\x12\x10\n\x08nodeUuid\x18\x01 \x01(\t\x12\x10\n\x08timestep\x18\x02 \x01(\x02\x12\x12\n\nseqnNumber\x18\x03 \x01(\x03\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\ntest.proto\"{\n\x06NodeID\x12\x10\n\x08nodeUuid\x18\x01 \x01(\t\x12\x10\n\x08timestep\x18\x02 \x01(\x02\x12\x12\n\nseqnNumber\x18\x03 \x01(\x03\x12\x12\n\ngossipPort\x18\x04 \x01(\x03\x12\x0e\n\x06nodeIP\x18\x05 \x01(\t\x12\x15\n\rheartbeatPort\x18\x06 \x01(\x03\"#\n\x07NodeIDs\x12\x18\n\x07nodeIds\x18\x01 \x03(\x0b\x32\x07.NodeIDb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -32,5 +32,7 @@ _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'test_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
   _globals['_NODEID']._serialized_start=14
-  _globals['_NODEID']._serialized_end=78
+  _globals['_NODEID']._serialized_end=137
+  _globals['_NODEIDS']._serialized_start=139
+  _globals['_NODEIDS']._serialized_end=174
 # @@protoc_insertion_point(module_scope)
