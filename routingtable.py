@@ -1,0 +1,90 @@
+import time
+import threading
+
+class RoutingTable:
+    """
+    Manages the routing information for a single node in the NexusRing distributed system.
+    It stores details about known nodes, including their UUIDs, timestamps of last contact,
+    sequence numbers, and network addresses (IP, gossip, and heartbeat ports).
+    The table is designed to handle dynamic updates and remove stale entries.
+
+    Args:
+            own_uuid (str): The unique identifier of the local node.
+            heartbeat_port (int): The port used by the local node for heartbeat broadcasts.
+            request_port (int): The port used by the local node for gossip messages (ROUTER socket).
+            ip (str): The IP address of the local node.
+    """
+    def __init__(self,own_uuid:str,heartbeat_port:int,request_port:int,ip:str):
+        """
+        Initializes the RoutingTable for a given node.
+
+        Args:
+            own_uuid (str): The unique identifier of the local node.
+            heartbeat_port (int): The port used by the local node for heartbeat broadcasts.
+            request_port (int): The port used by the local node for gossip messages (ROUTER socket).
+            ip (str): The IP address of the local node.
+        """
+        self.my_uuid = own_uuid
+        self.timestamp_creation = time.time()
+        self.table = dict()
+        self.table = {self.my_uuid:{"Timestamp":self.timestamp_creation,"Seqn Number":0000,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"IP":ip}}
+        self.lock = threading.Lock()
+    
+    def add_route(self,node_id:str, timestamp:float, seqn_number:int, request_port: int, heartbeat_port:int, ip:str,src:str="") -> None:
+        """
+        Adds a new node entry or updates an existing one in the routing table based on sequence numbers.
+        A route is added/updated only if the received sequence number is higher than the current one for that node.
+        Odd sequence numbers signify a node going offline, leading to its removal from the table.
+
+        Args:
+            node_id (str): The UUID of the node to add or update.
+            timestamp (float): The timestamp when the update was sent by the node.
+            seqn_number (int): The sequence number of the update.
+            request_port (int): The gossip port of the node.
+            heartbeat_port (int): The heartbeat port of the node.
+            ip (str): The IP address of the node.
+            src (str): An optional string indicating the source of the update (for debugging).
+        """
+
+        with self.lock:
+            if seqn_number % 2 == 1 and node_id != self.my_uuid:
+                # closed connection
+                self.table.pop(node_id)
+            else:
+                if node_id in self.table.keys():
+                    # print(f"{node_id}|{seqn_number} {self.table[self.my_uuid]['Seqn Number']} and {timestamp} {self.table[self.my_uuid]['Timestamp']}") if src == "Router" else print("")
+                    if seqn_number > self.table[node_id]["Seqn Number"]:
+                        # print(f"Updating {node_id}: new {seqn_number} and {timestamp} from {src}")
+                        self.table[node_id]={"Timestamp":timestamp,"Seqn Number":seqn_number,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"IP":ip}
+                else:
+                    self.table[node_id]={"Timestamp":timestamp,"Seqn Number":seqn_number,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"IP":ip}
+
+        # Remove the nodes that haven't been updated for a while
+        self.cleanup()
+        
+    def cleanup(self):
+        """
+        Removes entries from the routing table that haven't been updated for a specified duration (60 seconds).
+        This helps in maintaining an accurate list of live nodes.
+        """
+        nodes_to_remove = list()
+
+        current_time = time.time()
+        try:
+            with self.lock:
+                for row in self.table.keys():
+                    if abs(self.table[row]["Timestamp"] - current_time) > 60:
+                        print(f"Marking {row} as dead and removing. Last seen {abs(self.table[row]['Timestamp'] - current_time)}s")
+                        nodes_to_remove.append(row)
+                
+                for row in nodes_to_remove:
+                    self.table.pop(row)
+        except Exception as e:
+            print("There's an error with the cleanup",{e})
+
+    def __repr__(self) -> str:
+        output = f"Routing table for {self.my_uuid}\n=========================\n"
+        for node in self.table.keys():
+            output += f"{node}: Timestamp={self.table[node]['Timestamp']}| Seqn Number={self.table[node]['Seqn Number']}| Gossip Port={self.table[node]['Gossip Port']}| Heartbeat Port={self.table[node]['Heartbeat Port']}| IP={self.table[node]['IP']}\n"
+        output += f"=========================\n"
+        return output

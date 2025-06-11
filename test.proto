@@ -1,0 +1,55 @@
+// the message will have to contain 
+//     - the actual data that will be serialised
+//     - the current node_id
+//     - the node that started the job
+//     - the message type (parameter, gradients etc)
+//     - shape of data
+//     - ring position
+//     - current_loss
+//     - gradients
+
+syntax = "proto3";
+
+message TrainingMessage {
+  // Message identification
+  string node_id = 1;
+  int64 iteration = 2;
+  int64 timestamp = 3;
+  
+  // Message type
+  enum MessageType {
+    PARAMETERS = 0;
+    GRADIENTS = 1;
+    SYNC = 2;
+    CONTROL = 3;
+  }
+  MessageType message_type = 4;
+  
+  // Data chunking
+  int32 chunk_id = 5;
+  int32 total_chunks = 6;
+  
+  // Tensor data
+  bytes tensor_data = 7;
+  repeated int32 tensor_shape = 8;
+  string tensor_name = 9;
+  
+  // Training metrics
+  float current_loss = 10;
+  float learning_rate = 11;
+  
+  // AllReduce specific
+  int32 reduce_phase = 12;
+  int32 ring_position = 13;
+  
+  // Performance metrics
+  float computation_time_ms = 14;
+  int32 batch_size = 15;
+
+  // All node information
+  message Nodes{
+    string node_id = 1;
+    repeated string node_neighbours = 2;
+  }
+  repeated Nodes nodes = 16;
+}

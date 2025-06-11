@@ -1,0 +1,93 @@
+"""
+    Run multiple workers in parallel to check the status of nodes.
+    For each worker:
+        - Generate a unique ID
+        - Create a list for storing node IDs
+        - Iterate through list of IDs and check if they are alive
+        - If alive, add to the list of node IDs
+        - If not alive, remove from the list of node IDs
+    Node discovery:
+        - A mixture of heartbeat signals and gossip protocols will be used
+        - A heartbeat thread will essentially send heartbeat signals on a common port, let's say port 5555
+        - All nodes listening to this port will receive the heartbeat signal with a uuid and a counter increased by 2
+        - The listening nodes will check if the uuid is already in their list of node IDs or not and add 
+        - On closing a heartbeat signal counter is increased by 1 instead of 2 to show that the heartbeat has been broken and the list must be updated
+    Gradient sharing:
+        - Once the nodes have discovered each other they'll have to start sending data and performing computations. 
+        - Here the data will be split based on a hashing function first and then once each node gets its data the node will pass through the model 
+            once passed through the model we will calculate the gradients. Once gradients are calculated all gradients will be shared throughout the network
+            using gossips. Each gradient will also have some meta-data attached to it one part of the meta-data will be the weight attached to that node's gradient.
+        - The gradient is multiplied with the weight and averaged to give us an aggregrate gradient. After a few iterations all nodes must have the same gradient and we start the next epoch.
+
+        - A node will only invoke functions for the loss and model calculation, it will not make up the loss function on itself. The node's job is to ensure data has been loaded onto the correct device,
+            and the gradient calculations have been propogated through the network properly. 
+"""
+"""
+Each node will have a routing table. In the routing table each node will sort the table based on the timestamp the message was sent. This timestamp will be able to tell us how far each node
+is from our node (directly proportional where the older the timestamp the further the node). This subset of nodes will be it's neighbors. It will keep in touch with these neighbors. 
+"""
+
+import threading
+from datamanager import DataManager
+from discoverymanager import DiscoveryManager
+import time
+
+class Node:
+    def __init__(self,heartbeat_thread_port:int=5555,router_thread_port:int=6000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1",hash_fn:str="ketama"):
+        """
+        Represents a single node in the NexusRing distributed system.   
+        Each node manages its own routing table, sends and receives heartbeat signals,
+        and participates in a gossip protocol for disseminating node information.
+        Args:
+            heartbeat_thread_port (int): The port for sending and receiving heartbeat messages.
+            router_thread_port (int): The port for the ROUTER socket used in gossip.
+            introductionNodeIPAddress (str): The IP address of a known node to connect to initially.
+            nodeID (str): A custom ID for the node. If None, a UUID will be generated.
+            hash_fn (str): The hash function you want to use for data hashing. Default = ketama
+        """
+        self.id = str(uuid.uuid4()) if nodeID is None else nodeID
+        self.stop_event = threading.Event()
+        self.data_manager = DataManager(
+            nodes=[self.id],
+            hash_fn = hash_fn
+        )
+        self.discovery_manager = DiscoveryManager(
+            stop_event=self.stop_event,
+            heartbeat_thread_port=heartbeat_thread_port,
+            router_thread_port=router_thread_port,
+            introductionNodeIPAddress=introductionNodeIPAddress,
+            nodeID=self.id,
+            data_manager=self.data_manager
+        )
+
+    def discovery(self):
+        """
+        Starts all the necessary threads for node discovery and information sharing:
+        - Heartbeat broadcast thread (PUB)
+        - Heartbeat scanning thread (SUB)
+        - Router thread (ROUTER)
+        - Gossip thread (DEALER)
+        - 
+        It keeps the main thread alive until a shutdown signal (e.g., KeyboardInterrupt) is received,
+        then gracefully stops all child threads.
+        """
+        print(f"Node ID: {self.id}")
+        heartbeat_thread = threading.Thread(target=self.discovery_manager._heartbeat_thread_broadcast)
+        scan_heartbeat_thread = threading.Thread(target=self.discovery_manager._scan_heartbeat_broadcast)
+        router_thread = threading.Thread(target=self.discovery_manager._router_thread)
+        gossip_thread = threading.Thread(target=self.discovery_manager._gossip_thread)
+        heartbeat_thread.start()
+        scan_heartbeat_thread.start()
+        router_thread.start()
+        gossip_thread.start()
+        try:
+            while not self.stop_event.is_set():
+                time.sleep(1)
+        except KeyboardInterrupt:
+            print("Shutting down...")
+            self.stop_event.set()
+        finally:
+            heartbeat_thread.join()
+            scan_heartbeat_thread.join()
+            router_thread.join()
+            gossip_thread.join()

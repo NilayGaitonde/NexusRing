@@ -1,0 +1,8 @@
+syntax = "proto3";
+
+message Data{
+    string nodeUuid = 1;
+    string datarow = 2;
+}
+
+// protoc --proto_path=/Users/nilaygaitonde/Documents/Projects/NexusRing/sandbox --python_out=/Users/nilaygaitonde/Documents/Projects/NexusRing/sandbox /Users/nilaygaitonde/Documents/Projects/NexusRing/sandbox/data_sharing.proto
