@@ -29,11 +29,13 @@ is from our node (directly proportional where the older the timestamp the furthe
 
 import threading
 from datamanager import DataManager
-from discoverymanager import DiscoveryManager
+from communicationmanager import CommunicationManager
+from typing import Any, Union, List, Dict
+import numpy as np
 import time
 
 class Node:
-    def __init__(self,heartbeat_thread_port:int=5555,router_thread_port:int=6000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1",hash_fn:str="ketama"):
+    def __init__(self,heartbeat_thread_port:int=5555,router_thread_port:int=6000,data_thread_port:int=7000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1",hash_fn:str="ketama"):
         """
         Represents a single node in the NexusRing distributed system.   
         Each node manages its own routing table, sends and receives heartbeat signals,
@@ -51,15 +53,21 @@ class Node:
             nodes=[self.id],
             hash_fn = hash_fn
         )
-        self.discovery_manager = DiscoveryManager(
+        self.communication_manager = CommunicationManager(
             stop_event=self.stop_event,
             heartbeat_thread_port=heartbeat_thread_port,
             router_thread_port=router_thread_port,
+            data_port=data_thread_port,
             introductionNodeIPAddress=introductionNodeIPAddress,
             nodeID=self.id,
-            data_manager=self.data_manager
         )
-
+    def add_data(self,data:Union[np.ndarray, List[Dict], List[Any]]):
+        """
+        Adds data to the node's data manager and redistributes it across nodes.
+        Args:
+            data (Union[np.ndarray, List[Dict], List[Any]]): Data to be added and redistributed.
+        """
+        self.communication_manager.chunk_and_send_data(data)
     def discovery(self):
         """
         Starts all the necessary threads for node discovery and information sharing:
@@ -72,10 +80,12 @@ class Node:
         then gracefully stops all child threads.
         """
         print(f"Node ID: {self.id}")
-        heartbeat_thread = threading.Thread(target=self.discovery_manager._heartbeat_thread_broadcast)
-        scan_heartbeat_thread = threading.Thread(target=self.discovery_manager._scan_heartbeat_broadcast)
-        router_thread = threading.Thread(target=self.discovery_manager._router_thread)
-        gossip_thread = threading.Thread(target=self.discovery_manager._gossip_thread)
+        heartbeat_thread = threading.Thread(target=self.communication_manager._heartbeat_thread_broadcast)
+        scan_heartbeat_thread = threading.Thread(target=self.communication_manager._scan_heartbeat_broadcast)
+        router_thread = threading.Thread(target=self.communication_manager._router_thread)
+        gossip_thread = threading.Thread(target=self.communication_manager._gossip_thread)
+        data_receiver_thread = threading.Thread(target=self.communication_manager._data_receiver_loop)
+        data_receiver_thread.start()
         heartbeat_thread.start()
         scan_heartbeat_thread.start()
         router_thread.start()
@@ -91,3 +101,4 @@ class Node:
             scan_heartbeat_thread.join()
             router_thread.join()
             gossip_thread.join()
+            data_receiver_thread.join()

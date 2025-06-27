@@ -31,7 +31,7 @@ import uuid
 import numpy as np
 import time
 import threading
-from test_pb2 import NodeID, NodeIDs
+from nodes_pb2 import NodeID, NodeIDs
 from requests import get
 from typing import Union, Any, List
 import random
@@ -213,7 +213,7 @@ class RoutingTable:
             output += f"{node}: Timestamp={self.table[node]['Timestamp']}| Seqn Number={self.table[node]['Seqn Number']}| Gossip Port={self.table[node]['Gossip Port']}| Heartbeat Port={self.table[node]['Heartbeat Port']}| IP={self.table[node]['IP']}\n"
         output += f"=========================\n"
         return output
-class DiscoveryManager:
+class CommunicationManager:
     def __init__(self,stop_event:threading.Event,data_manager:DataManager,heartbeat_thread_port:int=5555,router_thread_port:int=6000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1"):
         self.id = str(uuid.uuid4()) if nodeID is None else nodeID
         self.stop_event = stop_event
@@ -458,7 +458,7 @@ class Node:
             nodes=[self.id],
             hash_fn = hash_fn
         )
-        self.discovery_manager = DiscoveryManager(
+        self.discovery_manager = CommunicationManager(
             stop_event=self.stop_event,
             heartbeat_thread_port=heartbeat_thread_port,
             router_thread_port=router_thread_port,

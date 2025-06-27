@@ -3,25 +3,115 @@ from datamanager import DataManager
 from requests import get
 from routingtable import RoutingTable
 import time
+from typing import Any, Union, List
 import zmq
+from nodes_pb2 import NodeID, NodeIDs
+import numpy as np
+from data_sharing_pb2 import Data, MatrixRow
 
-class DiscoveryManager:
-    def __init__(self,stop_event:threading.Event,data_manager:DataManager,heartbeat_thread_port:int=5555,router_thread_port:int=6000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1"):
+class CommunicationManager:
+    def __init__(self,stop_event:threading.Event,heartbeat_thread_port:int=5555,router_thread_port:int=6000,data_port:int=7000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1"):
         self.id = str(uuid.uuid4()) if nodeID is None else nodeID
         self.stop_event = stop_event
         self.heartbeat_thread_port = heartbeat_thread_port
         self.router_thread_port = router_thread_port
         self.peer_addresses = list()
         self.nodeid_send = NodeID()
+        self.data_port = data_port
         self.ip = get('https://api.ipify.org').content.decode('utf8') if introductionNodeIPAddress != "127.0.0.1" else introductionNodeIPAddress
         # self.nodeid_recieve = NodeID()
-        self.routing_table = RoutingTable(self.id,self.heartbeat_thread_port,self.router_thread_port,self.ip)
+        self.routing_table = RoutingTable(self.id,self.heartbeat_thread_port,self.data_port,self.router_thread_port,self.ip)
         self.seqnNumber = 0
         self.introductionNodeIPAddress = introductionNodeIPAddress
         self.gossip_connections = {}
         self.seqnNumber_lock = threading.Lock()
-        self.data_manager = data_manager
+        self.data_manager = DataManager(nodes=[self.id],hash_fn="ketama")
         print(self.id,"\n",self.ip)
+        self.context = zmq.Context()
+        self.data_dealer_socket = self.context.socket(zmq.DEALER)
+        self.data_dealer_socket.setsockopt_string(zmq.IDENTITY, self.id)
+        
+        self.data_router_socket = self.context.socket(zmq.ROUTER)
+    
+    def send_data_to_node(self, target_node_id:str, data_chunk:List[Any]):
+        """
+        Sends a data chunk to a specific node identified by target_node_id.
+        Args:
+            target_node_id (str): The ID of the target node to send data to.
+            data_chunk (List[Any]): This will be the entire matrix that is to be sent to the target node.
+        """
+        
+        target_info = self.routing_table.table.get(target_node_id)
+        if not target_info:
+            print(f"Target node {target_node_id} not found in routing table.")
+            return
+        target_ip = target_info["IP"]
+        target_port = target_info["Data Port"]
+        self.data_dealer_socket.connect(f'tcp://{target_ip}:{target_port}')
+        data_proto = Data()
+        data_proto.nodeUuid = self.id
+        for i, row in enumerate(data_chunk):
+            matrixrow_proto = data_proto.row.add()
+            matrixrow_proto.row_id = i
+            
+            if isinstance(row, np.ndarray):
+                matrixrow_proto.values.extend(row.tolist())
+            elif isinstance(row, (list, tuple)):
+                matrixrow_proto.values.extend(row)
+            else:
+                print(f"Warning: Unexpected data type for row values: {type(row)}")
+                matrixrow_proto.values.extend([float(row)])
+        
+        try:
+            self.data_dealer_socket.send(data_proto.SerializeToString())
+            print(f"{self.id} sent data to {target_node_id}:{len(data_chunk)}")
+        except zmq.error.Again:
+            print(f"{self.id} failed to send data to {target_node_id}: socket not ready.")
+        except zmq.error.ZMQError as e:
+            print(f"{self.id} ZMQ Error sending data to {target_node_id}: {e}")
+        finally:
+            self.data_dealer_socket.close()
+    
+    def _data_receiver_loop(self):
+        self.data_router_socket.bind(f'tcp://{self.ip}:{self.data_port}')
+        poller = zmq.Poller()
+        poller.register(self.data_router_socket, zmq.POLLIN)
+
+        while not self.stop_event.is_set():
+            socks = dict(poller.poll())
+            if self.data_router_socket in socks and socks[self.data_router_socket] == zmq.POLLIN:
+                try:
+                    message_parts = self.data_router_socket.recv_multipart()
+                    
+                    sender_identity = message_parts[0].decode('utf-8')
+                    protobuf_payload = message_parts[1] 
+
+                    received_data_proto = Data()
+                    received_data_proto.ParseFromString(protobuf_payload)
+
+                    print(f"{self.id} received data from {sender_identity}, {received_data_proto.nodeUuid} with {len(received_data_proto.row)} rows")
+                    self.data_manager.process_data_from_node(sender_identity, received_data_proto)
+
+                except zmq.error.ZMQError as e:
+                    if e.errno == zmq.EAGAIN: # No message yet
+                        continue
+                    print(f"CM {self.id}: ZMQ Error in receiver loop: {e}")
+                except Exception as e:
+                    print(f"CM {self.id}: Error processing received message: {e}")
+            
+            time.sleep(0.01)
+
+    def chunk_and_send_data(self, data:Union[np.ndarray, List[Any]]) -> None:
+        """
+        This function is a wrapper for the DataManager.get_data_partitions method.
+        Once partitioned it sends the data to all nodes in the routing table except itself.
+        """
+        partitions = self.data_manager.get_data_partitions(data)
+        for node_id, data_chunk in partitions.items():
+            if node_id != self.id:
+                self.send_data_to_node(node_id, data_chunk)
+            else:
+                self.data_manager.process_data_from_node(self.id, Data(nodeUuid=self.id, row=[MatrixRow(values=row) for row in data_chunk]))
     
     def _heartbeat_thread_broadcast(self):
         """
@@ -43,6 +133,7 @@ class DiscoveryManager:
                     self.nodeid_send.heartbeatPort = self.heartbeat_thread_port
                     self.nodeid_send.gossipPort = self.router_thread_port
                     self.nodeid_send.nodeIP = self.ip
+                    self.nodeid_send.dataPort = self.data_port
                     socket.send(self.nodeid_send.SerializeToString())
                     with self.routing_table.lock:
                         print("Sending out a heartbeat signal")
@@ -87,13 +178,15 @@ class DiscoveryManager:
                 request_thread_port = self.nodeid_send.gossipPort
                 nodeIP = self.nodeid_send.nodeIP
                 subscriber_thread_port = self.nodeid_send.heartbeatPort
-                self.routing_table.add_route(node_id=nodeUuid,timestamp=timestep,seqn_number=seqnNumber,request_port=request_thread_port,heartbeat_port=subscriber_thread_port,ip=nodeIP,src="Scan")
+                data_port = self.nodeid_send.dataPort
+                self.routing_table.add_route(node_id=nodeUuid,timestamp=timestep,seqn_number=seqnNumber,request_port=request_thread_port,heartbeat_port=subscriber_thread_port,ip=nodeIP,src="Scan",data_port=data_port)
                 self.data_manager._add_node(nodeUuid)
-                # print(self.routing_table)
+                print(self.routing_table)
                 # print(f"We have {len(self.routing_table.table)} values in the routing table")
             print("Shutting down scanning heartbeat thread...")
             socket.close()
             context.term()
+            self.context.term()
         except Exception as e:
             print("Shutting down scanning heartbeat thread...",{e})
             socket.close()
@@ -119,14 +212,15 @@ class DiscoveryManager:
                 nodes.ParseFromString(nodes_recv)
                 for node in nodes.nodeIds:
                     # print(f"got Node ID: {node.nodeUuid}")
-                    self.routing_table.add_route(node.nodeUuid,node.timestep,node.seqnNumber,node.gossipPort,node.heartbeatPort,node.nodeIP,"Router")
+                    # self.routing_table.add_route(node.nodeUuid,node.timestep,node.seqnNumber,node.gossipPort,node.heartbeatPort,node.nodeIP,"Router")
+                    self.routing_table.add_route(node_id=node.nodeUuid, timestamp=node.timestep, seqn_number=node.seqnNumber, request_port=node.gossipPort, heartbeat_port= node.heartbeatPort, ip=node.nodeIP, data_port=node.dataPort, src="Router")
                     self.data_manager._add_node(node.nodeUuid)
                 print(self.routing_table)
             print("Shutting down router thread..")
             socket.close()
             context.term()
-        except Exception:
-            print("Shutting down thread")
+        except Exception as e:
+            print("Shutting down router thread",e)
              
     def _gossip_thread(self):
         """
@@ -141,7 +235,7 @@ class DiscoveryManager:
         try:
             while not self.stop_event.is_set():
                 self._send_gossip_message(context)
-                time.sleep(random.randint(5, 15))
+                time.sleep(np.random.randint(5, 15))
         
             with self.routing_table.lock:
                 self.routing_table.table[self.id]["Seqn Number"] += 1
@@ -173,6 +267,7 @@ class DiscoveryManager:
                 node_proto.heartbeatPort = info["Heartbeat Port"]
                 node_proto.gossipPort = info["Gossip Port"]
                 node_proto.nodeIP = info["IP"]
+                node_proto.dataPort = info["Data Port"]
                 nodes_to_send_proto.nodeIds.append(node_proto)
             live_peers = [
                 peer_id for peer_id, info in self.routing_table.table.items()

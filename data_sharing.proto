@@ -2,7 +2,15 @@ syntax = "proto3";
 
 message Data{
     string nodeUuid = 1;
-    string datarow = 2;
+    repeated MatrixRow row = 2;
 }
 
-// protoc --proto_path=/Users/nilaygaitonde/Documents/Projects/NexusRing/sandbox --python_out=/Users/nilaygaitonde/Documents/Projects/NexusRing/sandbox /Users/nilaygaitonde/Documents/Projects/NexusRing/sandbox/data_sharing.proto
+message MatrixRow {
+    int32 row_id = 1;
+    repeated double values = 2;
+   }
+message Metadata{
+    string timestamp = 1; // ISO 8601 format
+    string data_batch_id = 2;
+}
+// protoc --proto_path=/Users/nilaygaitonde/Documents/Projects/NexusRing --python_out=/Users/nilaygaitonde/Documents/Projects/NexusRing /Users/nilaygaitonde/Documents/Projects/NexusRing/data_sharing.proto

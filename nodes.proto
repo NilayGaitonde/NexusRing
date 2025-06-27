@@ -14,12 +14,13 @@ message NodeID{
     float timestep = 2;
     int64 seqnNumber = 3; 
     int64 gossipPort = 4;
-    string nodeIP = 5;
-    int64 heartbeatPort = 6;
+    int64 dataPort = 5;
+    string nodeIP = 6;
+    int64 heartbeatPort = 7;
 }
 
 message NodeIDs{
     repeated NodeID nodeIds = 1;
 }
 
-// protoc --proto_path=/Users/nilaygaitonde/Documents/Projects/NexusRing/sandbox --python_out=/Users/nilaygaitonde/Documents/Projects/NexusRing/sandbox /Users/nilaygaitonde/Documents/Projects/NexusRing/sandbox/test.proto
+// protoc --proto_path=/Users/nilaygaitonde/Documents/Projects/NexusRing --python_out=/Users/nilaygaitonde/Documents/Projects/NexusRing /Users/nilaygaitonde/Documents/Projects/NexusRing/nodes.proto

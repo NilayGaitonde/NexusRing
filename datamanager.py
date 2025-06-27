@@ -1,51 +1,82 @@
-from typing import List, Any, Union
+from typing import List, Any, Union, Dict
 import numpy as np
 from uhashring import HashRing
 import json
 import hashlib
+from data_sharing_pb2 import Data, MatrixRow
 
 class DataManager:
     """
     Manages all the data and how it flows throughout the application
     """
-    def __init__(self,nodes:List[str],hash_fn:str="ketama",data:Any=None):
+    def __init__(self,nodes:List[str],hash_fn:str="ketama"):
         self.nodes = nodes
         self.hr = HashRing(nodes=nodes,hash_fn=hash_fn)
-        self.local_data_partitions = {node: [] for node in nodes}
-        self.data = []
+        self.local_partition = list()
 
-    def add_data(self,data:np.ndarray=None):
+    def __repr__(self):
+        return f"DataManager(nodes={self.nodes})"
+    
+    def get_data_partitions(self,data:Union[np.ndarray, List[Dict], List[Any]]) -> List[List[Any]]:
         """
-            This function loads the data and divides it across all the nodes using uhashring
-
-            Args:
-                data: A numpy array of the data that is going to be used for training
+        Returns the data partitions for each node
+        Args:
+            data (list): Data to be partitioned
+        Returns:
+            list: List of data partitions for each node
         """
-        # print(data is not None,self.data is not None,data is not None or self.data is not None)
-        print("data is None",data is None)
-        # assert data is not None or self.data is not None, "data attribute can't be empty"
-        # assert type(data) in [np.ndarray, dict, list], "data needs to be a numpy array, dictionary or list"
-        for node in self.nodes:
-            self.local_data_partitions[node] = []
-        
-        if data is None:
-            data = self.data
-
-        if isinstance(data,np.ndarray):
-            if data.ndim==1:
+        distributed_data = {node_id: [] for node_id in self.nodes}
+        rows_to_process = list()
+        if isinstance(data, np.ndarray):
+            if data.ndim == 0:
+                rows_to_process = [data.item()]
+            elif data.ndim == 1:
                 rows_to_process = [data]
             else:
-                rows_to_process = data
-            
-            for i,row in enumerate(rows_to_process):
-                target_node = self._consistent_hash_row_string(row)
-                self.local_data_partitions[target_node].append(row)
-
-        if data is not None:
-            self.data = data 
+                rows_to_process = [data[i] for i in range(data.shape[0])]
+        elif isinstance(data, list):
+            rows_to_process = data
+        else:
+            raise TypeError("Unsupported data type for get_data_distribution. Expected np.ndarray or list.")
         
-        for node in self.nodes:
-            print(f"{node}: {len(self.local_data_partitions[node])}")
+        for row in rows_to_process:
+            bucket = self._consistent_hash_row_string(row)
+            distributed_data[bucket].append(row)
+        
+        return distributed_data
+
+    def process_data_from_node(self, source_node_id:str, data_chunk_proto:Data) -> None:
+        """
+        Adds data to the node's local manager so that it is accesible through the class
+        Args:
+            data (Union[np.ndarray, List[Dict], List[Any]]): Data to be added and redistributed.
+        """
+
+        if data_chunk_proto.nodeUuid != source_node_id:
+            print(f"Sender ID {data_chunk_proto.nodeUuid} does not match expected source ID {source_node_id}. Ignoring data.")
+            return
+        
+        matrix = np.zeros((0, len(data_chunk_proto.row[0].values)), dtype=float) if data_chunk_proto.row else np.zeros((0, 0), dtype=float)
+        for row_proto in data_chunk_proto.row:
+            if len(row_proto.values) > 0:
+                matrix_row = np.array(row_proto.values)
+                if matrix.size == 0:
+                    matrix = matrix_row
+                else:
+                    matrix = np.vstack((matrix, matrix_row))
+        
+        self.local_partition = matrix
+
+    def print_data(self):
+        """
+        Prints the local data partition for debugging purposes.
+        """
+        if self.local_partition.size == 0:
+            print("No local data partition available.")
+        else:
+            print("Local Data Partition:")
+            print(self.local_partition)
+
     def _add_node(self,nodes:Union[str,List[str]]):
         """
             Wrapper function for uhashring.HashRing.add_node(node).
@@ -59,10 +90,9 @@ class DataManager:
             if node not in self.nodes:
                 self.nodes.append(node)
                 self.hr.add_node(node)
-                self.local_data_partitions[node] = []
+                # self.local_data_partitions[node] = []
         
         print("Splitting data again")
-        self.add_data()
     
     def _get_row_string(self,row:Any) -> str:
         """
@@ -89,3 +119,10 @@ class DataManager:
         hash_key = hashlib.sha256(key.encode("utf-8")).hexdigest()
         bucket = self.hr.get_node(hash_key)
         return bucket
+
+if __name__ == "__main__":
+    dm = DataManager(nodes=["Node1", "Node2", "Node3"])
+    data = np.random.randn(100,100,100)
+    partitions = dm.get_data_partitions(data)
+    for node, partition in partitions.items():
+        print(f"Node: {node}, Partition len: {len(partition)}")

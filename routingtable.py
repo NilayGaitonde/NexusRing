@@ -11,26 +11,28 @@ class RoutingTable:
     Args:
             own_uuid (str): The unique identifier of the local node.
             heartbeat_port (int): The port used by the local node for heartbeat broadcasts.
+            data_port (int): The port that will be used to send and accept data on
             request_port (int): The port used by the local node for gossip messages (ROUTER socket).
             ip (str): The IP address of the local node.
     """
-    def __init__(self,own_uuid:str,heartbeat_port:int,request_port:int,ip:str):
+    def __init__(self,own_uuid:str,heartbeat_port:int,data_port:int,request_port:int,ip:str):
         """
         Initializes the RoutingTable for a given node.
 
         Args:
             own_uuid (str): The unique identifier of the local node.
             heartbeat_port (int): The port used by the local node for heartbeat broadcasts.
+            data_port (int): The port that will be used to send and accept data on
             request_port (int): The port used by the local node for gossip messages (ROUTER socket).
             ip (str): The IP address of the local node.
         """
         self.my_uuid = own_uuid
         self.timestamp_creation = time.time()
         self.table = dict()
-        self.table = {self.my_uuid:{"Timestamp":self.timestamp_creation,"Seqn Number":0000,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"IP":ip}}
+        self.table = {self.my_uuid:{"Timestamp":self.timestamp_creation,"Seqn Number":0000,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip}}
         self.lock = threading.Lock()
     
-    def add_route(self,node_id:str, timestamp:float, seqn_number:int, request_port: int, heartbeat_port:int, ip:str,src:str="") -> None:
+    def add_route(self,node_id:str, timestamp:float, seqn_number:int, request_port: int, heartbeat_port:int, data_port:int, ip:str,src:str="") -> None:
         """
         Adds a new node entry or updates an existing one in the routing table based on sequence numbers.
         A route is added/updated only if the received sequence number is higher than the current one for that node.
@@ -42,6 +44,7 @@ class RoutingTable:
             seqn_number (int): The sequence number of the update.
             request_port (int): The gossip port of the node.
             heartbeat_port (int): The heartbeat port of the node.
+            data_port (int): The port that will be used to send and accept data on
             ip (str): The IP address of the node.
             src (str): An optional string indicating the source of the update (for debugging).
         """
@@ -55,9 +58,9 @@ class RoutingTable:
                     # print(f"{node_id}|{seqn_number} {self.table[self.my_uuid]['Seqn Number']} and {timestamp} {self.table[self.my_uuid]['Timestamp']}") if src == "Router" else print("")
                     if seqn_number > self.table[node_id]["Seqn Number"]:
                         # print(f"Updating {node_id}: new {seqn_number} and {timestamp} from {src}")
-                        self.table[node_id]={"Timestamp":timestamp,"Seqn Number":seqn_number,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"IP":ip}
+                        self.table[node_id]={"Timestamp":timestamp,"Seqn Number":seqn_number,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip}
                 else:
-                    self.table[node_id]={"Timestamp":timestamp,"Seqn Number":seqn_number,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"IP":ip}
+                    self.table[node_id]={"Timestamp":timestamp,"Seqn Number":seqn_number,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip}
 
         # Remove the nodes that haven't been updated for a while
         self.cleanup()
@@ -85,6 +88,6 @@ class RoutingTable:
     def __repr__(self) -> str:
         output = f"Routing table for {self.my_uuid}\n=========================\n"
         for node in self.table.keys():
-            output += f"{node}: Timestamp={self.table[node]['Timestamp']}| Seqn Number={self.table[node]['Seqn Number']}| Gossip Port={self.table[node]['Gossip Port']}| Heartbeat Port={self.table[node]['Heartbeat Port']}| IP={self.table[node]['IP']}\n"
+            output += f"{node}: Timestamp={self.table[node]['Timestamp']}| Seqn Number={self.table[node]['Seqn Number']}| Gossip Port={self.table[node]['Gossip Port']}| Heartbeat Port={self.table[node]['Heartbeat Port']}| Data Port={self.table[node]['Data Port']}| IP={self.table[node]['IP']}\n"
         output += f"=========================\n"
         return output
