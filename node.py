@@ -30,10 +30,11 @@ is from our node (directly proportional where the older the timestamp the furthe
 import threading
 from datamanager import DataManager
 from communicationmanager import CommunicationManager
-from typing import Any, Union, List, Dict
+from modelmanager import ModelManager
+from typing import Any, Union, List, Dict, Literal
 import numpy as np
 import time
-
+_FRAMEWORKS = Literal["pytorch","tensorflow","mlx","jax"]
 class Node:
     def __init__(self,heartbeat_thread_port:int=5555,router_thread_port:int=6000,data_thread_port:int=7000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1",hash_fn:str="ketama"):
         """
@@ -61,6 +62,7 @@ class Node:
             introductionNodeIPAddress=introductionNodeIPAddress,
             nodeID=self.id,
         )
+        self.model_manager = None
     def add_data(self,data:Union[np.ndarray, List[Dict], List[Any]]):
         """
         Adds data to the node's data manager and redistributes it across nodes.
@@ -68,6 +70,47 @@ class Node:
             data (Union[np.ndarray, List[Dict], List[Any]]): Data to be added and redistributed.
         """
         self.communication_manager.chunk_and_send_data(data)
+    def begin(self):
+        """
+        Starts the node's discovery process, which includes setting up communication threads.
+        This method should be called to initiate the node's functionality.
+        """
+        discovery_thread = threading.Thread(target=self.discovery)
+        discovery_thread.daemon = True
+        discovery_thread.start()
+    
+    def add_model(self,model:Any,framework: _FRAMEWORKS,model_weights:Any,optimizer:Any=None,criterion:Any=None):
+        """
+        Adds a model to the node's model manager. It is also a wrapper function for the ModelManager.load_model() function
+        Args:
+            model (Any): The model to be added, which should be compatible with the ModelManager.
+            framework (_FRAMEWORKS): The framework used for the model. You could choose from ["pytorch", "tensorflow"].
+            model_weights (Any): The initial weights of the model.
+            optimizer (Any, optional): The optimizer to be used with the model. Defaults to None.
+            criterion (Any, optional): The loss function to be used with the model. Defaults to None.
+        """
+        self.model_manager = ModelManager(
+            framework=framework,
+            model=model,
+            model_weights=model_weights,
+            optimizer=optimizer,
+            criterion=criterion
+        )
+        self.model_manager.load_model(model_path=model,model_weights=model_weights)
+    
+    def training(self, input_data: Union[np.ndarray, List[Any]], target_data: Union[np.ndarray, List[Any]],
+                 epochs: int = 1, batch_size: int = 32, learning_rate: float = 0.001):
+        """
+        Starts the training process for the model using the provided data.
+        Args:
+            input_data (Union[np.ndarray, List[Any]]): Input data for training.
+            target_data (Union[np.ndarray, List[Any]]): Target data for training.
+            epochs (int): Number of epochs to train the model. Default is 1.
+            batch_size (int): Size of each training batch. Default is 32.
+            learning_rate (float): Learning rate for the optimizer. Default is 0.001.
+        """
+        if self.model_manager is None:
+            raise ValueError("Model manager not initialized. Please add a model first.")
     def discovery(self):
         """
         Starts all the necessary threads for node discovery and information sharing:
