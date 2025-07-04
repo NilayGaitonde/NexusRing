@@ -55,7 +55,6 @@ class DataManager:
         if data_chunk_proto.nodeUuid != source_node_id:
             print(f"Sender ID {data_chunk_proto.nodeUuid} does not match expected source ID {source_node_id}. Ignoring data.")
             return
-        
         matrix = np.zeros((0, len(data_chunk_proto.row[0].values)), dtype=float) if data_chunk_proto.row else np.zeros((0, 0), dtype=float)
         for row_proto in data_chunk_proto.row:
             if len(row_proto.values) > 0:
@@ -92,7 +91,7 @@ class DataManager:
                 self.hr.add_node(node)
                 # self.local_data_partitions[node] = []
         
-        print("Splitting data again")
+        # print("Splitting data again")
     
     def _get_row_string(self,row:Any) -> str:
         """

@@ -34,9 +34,11 @@ from modelmanager import ModelManager
 from typing import Any, Union, List, Dict, Literal
 import numpy as np
 import time
+import torch
+
 _FRAMEWORKS = Literal["pytorch","tensorflow","mlx","jax"]
 class Node:
-    def __init__(self,heartbeat_thread_port:int=5555,router_thread_port:int=6000,data_thread_port:int=7000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1",hash_fn:str="ketama"):
+    def __init__(self,heartbeat_thread_port:int=5555,router_thread_port:int=6000,data_thread_port:int=7000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1",hash_fn:str="ketama",isMainNode:bool=False):
         """
         Represents a single node in the NexusRing distributed system.   
         Each node manages its own routing table, sends and receives heartbeat signals,
@@ -50,10 +52,7 @@ class Node:
         """
         self.id = str(uuid.uuid4()) if nodeID is None else nodeID
         self.stop_event = threading.Event()
-        self.data_manager = DataManager(
-            nodes=[self.id],
-            hash_fn = hash_fn
-        )
+        self.local_data = list()
         self.communication_manager = CommunicationManager(
             stop_event=self.stop_event,
             heartbeat_thread_port=heartbeat_thread_port,
@@ -63,13 +62,14 @@ class Node:
             nodeID=self.id,
         )
         self.model_manager = None
+        self.is_main_node = isMainNode
     def add_data(self,data:Union[np.ndarray, List[Dict], List[Any]]):
         """
         Adds data to the node's data manager and redistributes it across nodes.
         Args:
             data (Union[np.ndarray, List[Dict], List[Any]]): Data to be added and redistributed.
         """
-        self.communication_manager.chunk_and_send_data(data)
+        self.local_data = self.communication_manager.chunk_and_send_data(data)
     def begin(self):
         """
         Starts the node's discovery process, which includes setting up communication threads.
@@ -79,7 +79,7 @@ class Node:
         discovery_thread.daemon = True
         discovery_thread.start()
     
-    def add_model(self,model:Any,framework: _FRAMEWORKS,model_weights:Any,optimizer:Any=None,criterion:Any=None):
+    def add_model(self,model:Any,framework: _FRAMEWORKS,model_weights:Any,optimizer:Any=None,criterion:Any=None) -> Any:
         """
         Adds a model to the node's model manager. It is also a wrapper function for the ModelManager.load_model() function
         Args:
@@ -96,21 +96,15 @@ class Node:
             optimizer=optimizer,
             criterion=criterion
         )
+        self.communication_manager.model_manager = self.model_manager
         self.model_manager.load_model(model_path=model,model_weights=model_weights)
-    
-    def training(self, input_data: Union[np.ndarray, List[Any]], target_data: Union[np.ndarray, List[Any]],
-                 epochs: int = 1, batch_size: int = 32, learning_rate: float = 0.001):
-        """
-        Starts the training process for the model using the provided data.
-        Args:
-            input_data (Union[np.ndarray, List[Any]]): Input data for training.
-            target_data (Union[np.ndarray, List[Any]]): Target data for training.
-            epochs (int): Number of epochs to train the model. Default is 1.
-            batch_size (int): Size of each training batch. Default is 32.
-            learning_rate (float): Learning rate for the optimizer. Default is 0.001.
-        """
-        if self.model_manager is None:
-            raise ValueError("Model manager not initialized. Please add a model first.")
+        if self.is_main_node.lower() == "false":
+            print("Requesting model weights")
+            self.communication_manager.request_model_weights()
+    # self.communication_manager.sync_initial_weights(modelManager=self.model_manager)
+        torch.save(self.model_manager.model.state_dict(),f"{self.id}.pth")
+        return self.model_manager.model        
+
     def discovery(self):
         """
         Starts all the necessary threads for node discovery and information sharing:

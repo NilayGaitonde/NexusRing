@@ -1,5 +1,6 @@
 import threading
 from datamanager import DataManager
+from modelmanager import ModelManager
 from requests import get
 from routingtable import RoutingTable
 import time
@@ -30,8 +31,26 @@ class CommunicationManager:
         self.context = zmq.Context()
         self.data_dealer_socket = self.context.socket(zmq.DEALER)
         self.data_dealer_socket.setsockopt_string(zmq.IDENTITY, self.id)
-        
+        self.model_manager:ModelManager = None
         self.data_router_socket = self.context.socket(zmq.ROUTER)
+        self.hello_msg_recv = list()
+    def request_model_weights(self):
+        """
+        Sends a ready message to the main node to signal that it is ready to receive the model weights
+        """
+        data_port = 0000
+        if self.introductionNodeIPAddress == "127.0.0.1": # TODO: DEBUGGING AT LOCAL LEVEL
+            print(self.routing_table.table.keys())
+            if self.routing_table.table.get("Node1") is None:
+                print("None")
+                time.sleep(0.5)
+            data_port = self.routing_table.table.get("Node1")["Data Port"]
+        else:
+            for _,value in self.routing_table.table.items():
+                if value["IP"] == self.introductionNodeIPAddress:
+                    data_port = value["Data Port"]
+        self.data_dealer_socket.connect(f"tcp://{self.introductionNodeIPAddress}:{data_port}")
+        self.data_dealer_socket.send_string("hello")
     
     def send_data_to_node(self, target_node_id:str, data_chunk:List[Any]):
         """
@@ -70,6 +89,52 @@ class CommunicationManager:
         except zmq.error.ZMQError as e:
             print(f"{self.id} ZMQ Error sending data to {target_node_id}: {e}")
         finally:
+            print("Closing DEALER socket after sending data")
+            # self.data_dealer_socket.close()
+        
+    def sync_initial_weights(self,sender_identity:str):
+        """
+        Synchronizes all the model weights across the nodes in the routing table.
+        This function will be called on different instances for different nodes:
+            1. The first node to start will send its model weights to all other nodes.
+            2. For all other nodes this method will return the model weights of the first node.
+        Steps:
+            - Iterate through the model which has been loaded
+            - For each parameter, convert tensor to a list to add it into the protobuf message.
+            - Send the protobuf message to all other nodes
+            - If the node has no model, it will assume that the first node has the model and will wait for the model weights to be sent.
+        """
+        if self.model_manager is None:
+            raise RuntimeError(f"{self.id} doesn't have a model")
+            # model_weights = _get_initial_model_weights(self.routing_table.table)
+        data_obj = Data()
+        if self.model_manager.framework.lower() == "pytorch":
+            for name, param in self.model_manager.model.named_parameters():
+                model_info_row = data_obj.model_info.add()
+                model_info_row.model_parameter_names = name
+                model_info_row.model_parameter_values.extend(param.detach().cpu().numpy().flatten().tolist())
+        elif self.model_manager.framework.lower() == "tensorflow":
+            for layer in self.model_manager.model.layers:
+                model_info_row = data_obj.model_info.add()
+                model_info_row.model_parameter_names = name
+                for weight in layer.weights:
+                    weight = np.array(weight).flatten().tolist()
+                    model_info_row.model_parameter_values.extend(weight)
+        data_obj.nodeUuid = self.id
+        print(Data.model)
+        data_obj.data_type = Data.model
+        # time.sleep(0.5)
+        serialized_data = data_obj.SerializeToString()
+        target_info = self.routing_table.table.get(sender_identity)
+        target_ip = target_info["IP"]
+        target_port = target_info["Data Port"]
+        print(f"{self.id} connecting to {sender_identity} at {target_ip}:{target_port}")
+        try:
+            self.data_dealer_socket.send(serialized_data)
+            print(f"{self.id} sent model weights to {sender_identity}")
+        except zmq.error.ZMQError as e:
+            print(f"{self.id} ZMQ Error sending model weights to {sender_identity}: {e}")
+        finally:
             self.data_dealer_socket.close()
     
     def _data_receiver_loop(self):
@@ -85,19 +150,26 @@ class CommunicationManager:
                     
                     sender_identity = message_parts[0].decode('utf-8')
                     protobuf_payload = message_parts[1] 
-
                     received_data_proto = Data()
                     received_data_proto.ParseFromString(protobuf_payload)
 
-                    print(f"{self.id} received data from {sender_identity}, {received_data_proto.nodeUuid} with {len(received_data_proto.row)} rows")
-                    self.data_manager.process_data_from_node(sender_identity, received_data_proto)
-
+                    # print(f"{self.id} received data from {sender_identity}, {received_data_proto.nodeUuid} with {len(received_data_proto.row)} rows")
+                    if received_data_proto.data_type == Data.dataset:
+                        self.data_manager.process_data_from_node(sender_identity, received_data_proto)
+                    elif received_data_proto.data_type == Data.model:
+                        print("received weights from",sender_identity)
+                        self.model_manager.process_weights_from_node(sender_identity, received_data_proto)
+                        
                 except zmq.error.ZMQError as e:
                     if e.errno == zmq.EAGAIN: # No message yet
                         continue
                     print(f"CM {self.id}: ZMQ Error in receiver loop: {e}")
                 except Exception as e:
-                    print(f"CM {self.id}: Error processing received message: {e}")
+                    if str(protobuf_payload.decode()).lower() == "hello":
+                        print("Model weight request received")
+                        self.sync_initial_weights(sender_identity)
+                    else:
+                        print(f"CM {self.id}: Error processing received message: {e}")
             
             time.sleep(0.01)
 
@@ -112,6 +184,7 @@ class CommunicationManager:
                 self.send_data_to_node(node_id, data_chunk)
             else:
                 self.data_manager.process_data_from_node(self.id, Data(nodeUuid=self.id, row=[MatrixRow(values=row) for row in data_chunk]))
+        return self.data_manager.local_partition
     
     def _heartbeat_thread_broadcast(self):
         """
@@ -122,7 +195,7 @@ class CommunicationManager:
         context = zmq.Context()
         socket = context.socket(zmq.PUB)
         socket.bind(f'tcp://{self.ip}:{self.heartbeat_thread_port}')
-        print("Broadcast thread started")
+        # print("Broadcast thread started")
         try:
             with self.seqnNumber_lock:
                 while not self.stop_event.is_set():
@@ -136,7 +209,7 @@ class CommunicationManager:
                     self.nodeid_send.dataPort = self.data_port
                     socket.send(self.nodeid_send.SerializeToString())
                     with self.routing_table.lock:
-                        print("Sending out a heartbeat signal")
+                        # print("Sending out a heartbeat signal")
                         self.seqnNumber += 2
                         self.routing_table.table[self.id]["Seqn Number"] = self.seqnNumber
                         self.routing_table.table[self.id]["Timestamp"] = curr_time
@@ -158,7 +231,7 @@ class CommunicationManager:
         context = zmq.Context()
         socket = context.socket(zmq.SUB)
         socket.setsockopt_string(zmq.SUBSCRIBE, "")
-        print("Scanner for broadcast thread started")
+        # print("Scanner for broadcast thread started")
         if self.ip == self.introductionNodeIPAddress: # special case for testing
             predefined_nodes = [("127.0.0.1",self.heartbeat_thread_port+1 if self.heartbeat_thread_port < 5557 else self.heartbeat_thread_port-1)]
             # predefined_nodes = [("127.0.0.1",5555),("127.0.0.1",5556),("127.0.0.1",5557),("127.0.0.1",5558)]
@@ -183,7 +256,7 @@ class CommunicationManager:
                 self.data_manager._add_node(nodeUuid)
                 print(self.routing_table)
                 # print(f"We have {len(self.routing_table.table)} values in the routing table")
-            print("Shutting down scanning heartbeat thread...")
+            # print("Shutting down scanning heartbeat thread...")
             socket.close()
             context.term()
             self.context.term()
@@ -202,7 +275,7 @@ class CommunicationManager:
         socket = context.socket(zmq.ROUTER)
         nodes = NodeIDs()
         socket.bind(f'tcp://{self.ip}:{self.router_thread_port}')
-        print("Router thread started")
+        # print("Router thread started")
         try:
             while not self.stop_event.is_set():
                 # print(f"In router thread: tcp://{self.ip}:{self.router_thread_port}")
@@ -229,7 +302,7 @@ class CommunicationManager:
         selection of peers. When the node is shutting down, it sends a final gossip
         message with an incremented (odd) sequence number to indicate its departure.
         """
-        print(f"Node {self.id[:8]} Gossip thread started")
+        # print(f"Node {self.id[:8]} Gossip thread started")
         context = zmq.Context()
         self.gossip_dealer_sockets = {} 
         try:
@@ -291,7 +364,7 @@ class CommunicationManager:
                     dealer_socket.setsockopt_string(zmq.IDENTITY, self.id)
                     dealer_socket.connect(f'tcp://{target_ip}:{target_port}')
                     self.gossip_dealer_sockets[target_node_id] = dealer_socket
-                    print(f"Node {self.id[:8]} created new DEALER connection to {target_node_id[:8]} at {target_ip}:{target_port}")
+                    # print(f"Node {self.id[:8]} created new DEALER connection to {target_node_id[:8]} at {target_ip}:{target_port}")
                 except zmq.error.ZMQError as e:
                     print(f"Node {self.id[:8]} ZMQ Error connecting DEALER to {target_node_id[:8]} ({target_ip}:{target_port}): {e}")
                 

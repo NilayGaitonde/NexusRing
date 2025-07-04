@@ -1,20 +1,22 @@
 """
-The ModelManager class will be used for all the Model related activities like finding GPUs, putting the data on the GPU executing the forward and backward pass.
-
+The ModelManager class will be used for all the Model related activities like:
+- finding and loading the Model on the GPU.
+- Adding the model to the context class
+- Getting/Setting any model parameters 
+- Applying the new gradients that have come
+The ModelManager class *will not* implement/force a forward or backward pass on the user. It will simply provide the Model interface to the internal functions.
 """
 from typing import Literal, get_args, Any, Union
 import numpy as np
+from data_sharing_pb2 import Data, MatrixRow
 _FRAMEWORKS = Literal["pytorch","tensorflow","mlx","jax"]
 
 class ModelManager:
     def __init__(self,framework:_FRAMEWORKS,model:Any=None,model_weights:Any=None,optimizer:Any=None,criterion:Any=None):
         options = get_args(_FRAMEWORKS)
         assert framework in options, f"'{framework}' is not in {options}"
-        self.framework = framework
+        self.framework = framework.lower()
         self.model = model if model is not None else ""
-        self.model_weights = model_weights if model_weights is not None else ""
-        self.optimizer = optimizer if optimizer is not None else None
-        self.criterion = criterion if criterion is not None else None
         self.device=""
     
     def find_gpus(self) -> bool:
@@ -62,10 +64,6 @@ class ModelManager:
                 self.model = model_path
             else:
                 self.model = torch.load(model_path)
-            
-            # Move to GPU if available
-            if gpu_available:
-                self.model = self.model.to(self.device)
                 
         elif self.framework == "tensorflow":
             import tensorflow as tf
@@ -74,18 +72,6 @@ class ModelManager:
             else:
                 self.model = tf.keras.models.load_model(model_path)
             
-            # TensorFlow automatically uses GPU if available, but we can verify
-            if gpu_available:
-                # Ensure TensorFlow sees GPUs
-                gpus = tf.config.experimental.list_physical_devices('GPU')
-                if gpus:
-                    try:
-                        # Enable memory growth to avoid allocating all GPU memory
-                        for gpu in gpus:
-                            tf.config.experimental.set_memory_growth(gpu, True)
-                    except RuntimeError:
-                        # Memory growth must be set before GPUs have been initialized
-                        pass
                 
         elif self.framework == "jax":
             import jax
@@ -106,14 +92,6 @@ class ModelManager:
                 else:
                     # If only apply_fn was loaded, combine with weights
                     self.model = (self.model, model_weights)
-            
-            # JAX GPU handling - move parameters to GPU if available
-            if gpu_available:
-                if isinstance(self.model, tuple):
-                    apply_fn, params = self.model
-                    # Move parameters to GPU using jax.device_put
-                    gpu_params = jax.device_put(params, jax.devices('gpu')[0])
-                    self.model = (apply_fn, gpu_params)
                     
         elif self.framework == "mlx":
             import mlx.core as mx
@@ -150,102 +128,116 @@ class ModelManager:
             
         else:
             raise ValueError(f"Unsupported framework: {self.framework}")
-        self.optimizer = getattr(self.model, 'optimizer', None)
-        self.criterion = getattr(self.model, 'criterion', None)
-    
-    def forward(self,x:np.ndarray) -> np.ndarray:
-        """
-        Forward pass through the model. Optional and should be used only if a model doesn't have its own forward function
-        - x: Input data for the model.
-        Returns:
-            Output of the model after the forward pass.
-        """
-        if self.framework == "pytorch":
-            import torch
-            self.model = self.model.to(self.device)
-            if isinstance(x, torch.Tensor):
-                return self.model(x.to(self.device))
-            else:
-                return self.model(torch.tensor(x).to(self.device))
-        
-        elif self.framework == "tensorflow":
-            import tensorflow as tf
-            if isinstance(x, tf.Tensor):
-                x = x if x.device.endswith('GPU:0') else tf.convert_to_tensor(x)
-                return self.model(x)
-            else:
-                return self.model(tf.convert_to_tensor(x))
-        
-        elif self.framework == "jax":
-            apply_fn, params = self.model
-            return apply_fn(params, x)
-        
-        elif self.framework == "mlx":
-            # MLX uses a similar interface to PyTorch
-            import mlx.core as mx
-            if isinstance(x, mx.Tensor):
-                x = x.to(self.model.device)
-            return self.model(x)
-        
-        else:
-            raise ValueError(f"Unsupported framework: {self.framework}")
 
-    def backward(self, input_data: np.ndarray, target_data: np.ndarray) -> dict:
-        if self.model=="":
-            raise RuntimeError("Model is not loaded. Please load a model before calling backward.")
-        if self.optimizer is None and not hasattr(self.model, 'optimizer'):
-            raise RuntimeError("Optimizer is not set. Please set an optimizer before calling backward.")
-        if self.criterion is None and not hasattr(self.model, 'criterion'):
-            raise RuntimeError("Loss function is not set. Please set a loss function before calling backward.")
-        gradients_dict={}
+    def get_model_parameters(self):
+        if self.model is None:
+            raise RuntimeError("Model is not loaded. Please load a model before getting parameters.")
+        if self.framework == 'pytorch':
+            state_dict = self.model.state_dict()
+            return {name: param.cpu().numpy() for name, param in state_dict.items()}
+        elif self.framework == 'tensorflow':
+            return {var.name: var.numpy() for var in self.model.trainable_variables}
+    
+    def set_model_paramaters(self, parameters: dict):
+        if self.model is None:
+            raise RuntimeError("Model is not loaded. Please load a model before setting parameters.")
         if self.framework == 'pytorch':
             import torch
-            self.optimizer.zero_grad() # Clear previous gradients
-            input_tensor = torch.from_numpy(input_data).float().to(self.device)
-            target_tensor = torch.from_numpy(target_data).float().to(self.device)
-
-            predictions = self.model(input_tensor)
-            loss = self.criterion(predictions, target_tensor)
-            loss.backward() # Compute gradients
-            print(f"PyTorch Loss: {loss.item()}")
-            for name, param in self.model.named_parameters():
-                if param.grad is not None:
-                    # Move gradient to CPU and convert to NumPy for serialization
-                    gradients_dict[name] = param.grad.cpu().numpy()
-            return gradients_dict
-
+            state_dict = {name: torch.tensor(param) for name, param in parameters.items()}
+            self.model.load_state_dict(state_dict)
         elif self.framework == 'tensorflow':
             import tensorflow as tf
-            input_tensor = tf.convert_to_tensor(input_data, dtype=tf.float32)
-            target_tensor = tf.convert_to_tensor(target_data, dtype=tf.float32)
+            for var in self.model.trainable_variables:
+                if var.name in parameters:
+                    var.assign(tf.convert_to_tensor(parameters[var.name], dtype=tf.float32))
+        else:
+            raise ValueError(f"Setting parameters not implemented for framework: {self.framework}")
 
-            with tf.GradientTape() as tape:
-                predictions = self.model(input_tensor, training=True)
-                loss = self.criterion(target_tensor, predictions) # TF loss functions often take (y_true, y_pred)
+    def apply_gradients(self,gradients:dict):
+        if self.model is None:
+            raise RuntimeError("Model is not loaded. Please load a model before getting gradients.")
+        if self.optimizer is None:
+            raise RuntimeError("Optimizer is not set. Please set an optimizer before getting gradients.")
 
-            # Compute gradients with respect to all trainable variables
-            tf_gradients = tape.gradient(loss, self.model.trainable_variables)
+        if self.framework == "pytorch":
+            for name, grad in gradients.items():
+                param = next((p for n, p in self.model.named_parameters() if n == name), None)
+                if param is not None:
+                    # PyTorch accumulates gradients, so ensure they are zeroed before adding
+                    # This method *adds* the received gradients to param.grad
+                    if param.grad is None:
+                        param.grad = torch.from_numpy(grad).float().to(self.device)
+                    else:
+                        param.grad += torch.from_numpy(grad).float().to(self.device)
+                else:
+                    print(f"Warning: Parameter {name} not found in PyTorch model.")
+            self.optimizer.step() # Perform optimizer step
+            self.optimizer.zero_grad() # Clear gradients after step
+        
+        elif self.framework == 'tensorflow':
+            import tensorflow as tf
+            grads_and_vars = []
+            for var in self.model.trainable_variables:
+                grad_np = gradients.get(var.name)
+                if grad_np is not None:
+                    grads_and_vars.append((tf.convert_to_tensor(grad_np, dtype=tf.float32), var))
+                else:
+                    print(f"Warning: Gradient for variable {var.name} not found in received dict.")
+            
+            self.optimizer.apply_gradients(grads_and_vars)
 
-            for var, grad in zip(self.model.trainable_variables, tf_gradients):
-                if grad is not None:
-                    # TF tensors can often be converted directly to NumPy
-                    gradients_dict[var.name] = grad.numpy()
-            return gradients_dict
+    def get_weight_shapes(self):
+        state_dict = self.model.state_dict()
+        return {name: param.cpu().numpy().shape for name, param in state_dict.items()}
 
+    def get_device(self) -> str:
+        """
+        Returns the device being used by the model manager.
+        Returns:
+            str: The device name (e.g., 'cuda', 'cpu', 'mps').
+        """
+        return str(self.device) if self.device else "No device set"
 
+    def __repr__(self):
+        return f"ModelManager(framework={self.framework}, model={self.model}, device={self.device})"
+    
+    def process_weights_from_node(self,sender_identity:str, model_info_proto:Data):
+        """
+        Placeholder for processing weights received from other nodes.
+        Args:
+            sender_identity (str): The identity of the node sending the weights.
+            model_info_proto (Data): The protobuf message containing model information and weights.
+        """
+        weight_shapes = self.get_weight_shapes()
+        if sender_identity != model_info_proto.nodeUuid:
+            raise RuntimeError(f"Sender ID {model_info_proto.nodeUuid} does not match expected source ID {sender_identity}. Ignoring data.")
+        state_dict = dict()
+        for row_proto in model_info_proto.model_info:
+            # print(row_proto.model_parameter_names,"\t",len(row_proto.model_parameter_values),type(row_proto.model_parameter_values))
+            name_shape = weight_shapes.get(row_proto.model_parameter_names)
+            np_val = np.array(row_proto.model_parameter_values).reshape(name_shape)
+            state_dict[row_proto.model_parameter_names] = np_val
 
+        self.set_model_paramaters(state_dict)
+        return self.model
 if __name__=="__main__":
     from simplemlp import PyTorchSimpleNN
     import torch
     from torch import nn
     hello = PyTorchSimpleNN()
-    mm = ModelManager(framework="pytorch")
-    mm.load_model(hello)
-    mm.optimizer = torch.optim.Adam(hello.parameters(), lr=0.001)
-    mm.criterion = nn.MSELoss()
-    input_data_np = np.random.rand(64, 10).astype(np.float32) # Batch size 64, input dim 10
-    target_data_np = np.random.rand(64, 1).astype(np.float32)
-    output = mm.forward(input_data_np)
-    print(f"PyTorch Forward pass output shape: {output.shape}")
-    gradients = mm.backward(input_data_np, target_data_np)
-    print(f"PyTorch Gradients received (first param): {list(gradients.keys())[0]}, shape: {gradients[list(gradients.keys())[0]].shape}")
+    for name, param in hello.named_parameters():
+        print(f"Parameter {name} has shape {param.shape}")
+    # mm = ModelManager(framework="pytorch")
+    # mm.load_model(hello)
+    # optimizer = torch.optim.Adam(hello.parameters(), lr=0.001)
+    # criterion = nn.MSELoss()
+    # input_data_np = np.random.rand(64, 10).astype(np.float32) # Batch size 64, input dim 10
+    # target_data_np = np.random.rand(64, 1).astype(np.float32)
+    # # implement a simple forward and backward pass
+    # input_data = torch.from_numpy(input_data_np).float().to(mm.get_device())
+    # target_data = torch.from_numpy(target_data_np).float().to(mm.get_device())
+    # hello.train()  # Set model to training mode
+    # output = hello(input_data)
+    # print(f"PyTorch Forward pass output shape: {output.shape}")
+    # loss = criterion(output, target_data)
+    # print(f"PyTorch Loss: {loss.item()}")

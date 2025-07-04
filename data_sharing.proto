@@ -1,16 +1,24 @@
 syntax = "proto3";
 
 message Data{
-    string nodeUuid = 1;
-    repeated MatrixRow row = 2;
+    string nodeUuid = 1; // UUID of the node sending the data
+    repeated MatrixRow row = 2; // MatrixRow contains the data in a row-wise format
+    enum type{
+        dataset = 0;
+        model = 1;
+        gradient = 2;
+    }
+    type data_type = 3;
+    string timestamp = 4; // ISO 8601 format
+    string data_batch_id = 5;
+    repeated ModelInfo model_info = 6; // Information about the model parameters, if applicable
 }
-
+message ModelInfo{
+    string model_parameter_names = 1;
+    repeated double model_parameter_values = 2;
+}
 message MatrixRow {
     int32 row_id = 1;
     repeated double values = 2;
    }
-message Metadata{
-    string timestamp = 1; // ISO 8601 format
-    string data_batch_id = 2;
-}
 // protoc --proto_path=/Users/nilaygaitonde/Documents/Projects/NexusRing --python_out=/Users/nilaygaitonde/Documents/Projects/NexusRing /Users/nilaygaitonde/Documents/Projects/NexusRing/data_sharing.proto
