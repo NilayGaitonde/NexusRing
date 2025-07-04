@@ -96,13 +96,13 @@ class Node:
             optimizer=optimizer,
             criterion=criterion
         )
+        print("Adding model")
+        self.communication_manager.init_weights.clear()
         self.communication_manager.model_manager = self.model_manager
         self.model_manager.load_model(model_path=model,model_weights=model_weights)
         if self.is_main_node.lower() == "false":
-            print("Requesting model weights")
             self.communication_manager.request_model_weights()
-    # self.communication_manager.sync_initial_weights(modelManager=self.model_manager)
-        torch.save(self.model_manager.model.state_dict(),f"{self.id}.pth")
+            self.communication_manager.init_weights.wait()
         return self.model_manager.model        
 
     def discovery(self):

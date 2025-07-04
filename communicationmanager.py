@@ -8,7 +8,11 @@ from typing import Any, Union, List
 import zmq
 from nodes_pb2 import NodeID, NodeIDs
 import numpy as np
-from data_sharing_pb2 import Data, MatrixRow
+from data_sharing_pb2 import Data
+import io
+import pickle
+import datetime
+import torch
 
 class CommunicationManager:
     def __init__(self,stop_event:threading.Event,heartbeat_thread_port:int=5555,router_thread_port:int=6000,data_port:int=7000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1"):
@@ -34,6 +38,7 @@ class CommunicationManager:
         self.model_manager:ModelManager = None
         self.data_router_socket = self.context.socket(zmq.ROUTER)
         self.hello_msg_recv = list()
+        self.init_weights = threading.Event()
     def request_model_weights(self):
         """
         Sends a ready message to the main node to signal that it is ready to receive the model weights
@@ -69,18 +74,20 @@ class CommunicationManager:
         self.data_dealer_socket.connect(f'tcp://{target_ip}:{target_port}')
         data_proto = Data()
         data_proto.nodeUuid = self.id
-        for i, row in enumerate(data_chunk):
-            matrixrow_proto = data_proto.row.add()
-            matrixrow_proto.row_id = i
-            
-            if isinstance(row, np.ndarray):
-                matrixrow_proto.values.extend(row.tolist())
-            elif isinstance(row, (list, tuple)):
-                matrixrow_proto.values.extend(row)
+        data_proto.timestamp = datetime.datetime.now().isoformat()
+        if not isinstance(data_chunk, np.ndarray):
+            # Convert list/tensor to numpy array if necessary
+            if isinstance(data_chunk, (list, tuple)):
+                data_chunk = np.array(data_chunk)
+            elif hasattr(data_chunk, 'cpu') and hasattr(data_chunk, 'numpy'): # PyTorch tensor
+                data_chunk = data_chunk.cpu().numpy()
+            elif hasattr(data_chunk, 'numpy'): # TensorFlow tensor
+                data_chunk = data_chunk.numpy()
             else:
-                print(f"Warning: Unexpected data type for row values: {type(row)}")
-                matrixrow_proto.values.extend([float(row)])
-        
+                raise TypeError(f"Unsupported data_chunk type for serialization: {type(data_chunk)}")
+
+        data_proto.data_type = Data.DATA_CHUNK
+        data_proto.dataset = pickle.dumps(data_chunk)
         try:
             self.data_dealer_socket.send(data_proto.SerializeToString())
             print(f"{self.id} sent data to {target_node_id}:{len(data_chunk)}")
@@ -109,20 +116,27 @@ class CommunicationManager:
             # model_weights = _get_initial_model_weights(self.routing_table.table)
         data_obj = Data()
         if self.model_manager.framework.lower() == "pytorch":
-            for name, param in self.model_manager.model.named_parameters():
-                model_info_row = data_obj.model_info.add()
-                model_info_row.model_parameter_names = name
-                model_info_row.model_parameter_values.extend(param.detach().cpu().numpy().flatten().tolist())
+            current_state_dict = self.model_manager.model.state_dict()
+            buffer = io.BytesIO()
+            torch.save(current_state_dict, buffer)
+            serialized_model_bytes = buffer.getvalue()
+            # for name, param in self.model_manager.model.named_parameters():
+            #     model_info_row = data_obj.model_info.add()
+            #     model_info_row.model_parameter_names = name
+            #     model_info_row.model_parameter_values.extend(param.detach().cpu().numpy().flatten().tolist())
         elif self.model_manager.framework.lower() == "tensorflow":
-            for layer in self.model_manager.model.layers:
-                model_info_row = data_obj.model_info.add()
-                model_info_row.model_parameter_names = name
-                for weight in layer.weights:
-                    weight = np.array(weight).flatten().tolist()
-                    model_info_row.model_parameter_values.extend(weight)
+            initial_tf_weights = self.model_manager.model.get_weights() # This is a list of numpy arrays
+            serialized_model_bytes = pickle.dumps(initial_tf_weights)
+            # for layer in self.model_manager.model.layers:
+            #     model_info_row = data_obj.model_info.add()
+            #     model_info_row.model_parameter_names = name
+            #     for weight in layer.weights:
+            #         weight = np.array(weight).flatten().tolist()
+            #         model_info_row.model_parameter_values.extend(weight)
         data_obj.nodeUuid = self.id
-        print(Data.model)
-        data_obj.data_type = Data.model
+        print(Data.MODEL_STATE)
+        data_obj.data_type = Data.MODEL_STATE
+        data_obj.model_state_dict = serialized_model_bytes
         # time.sleep(0.5)
         serialized_data = data_obj.SerializeToString()
         target_info = self.routing_table.table.get(sender_identity)
@@ -154,11 +168,12 @@ class CommunicationManager:
                     received_data_proto.ParseFromString(protobuf_payload)
 
                     # print(f"{self.id} received data from {sender_identity}, {received_data_proto.nodeUuid} with {len(received_data_proto.row)} rows")
-                    if received_data_proto.data_type == Data.dataset:
+                    if received_data_proto.data_type == Data.DATA_CHUNK:
                         self.data_manager.process_data_from_node(sender_identity, received_data_proto)
-                    elif received_data_proto.data_type == Data.model:
+                    elif received_data_proto.data_type == Data.MODEL_STATE:
                         print("received weights from",sender_identity)
-                        self.model_manager.process_weights_from_node(sender_identity, received_data_proto)
+                        model = self.model_manager.process_weights_from_node(sender_identity, received_data_proto)
+                        self.init_weights.set()
                         
                 except zmq.error.ZMQError as e:
                     if e.errno == zmq.EAGAIN: # No message yet
@@ -183,7 +198,7 @@ class CommunicationManager:
             if node_id != self.id:
                 self.send_data_to_node(node_id, data_chunk)
             else:
-                self.data_manager.process_data_from_node(self.id, Data(nodeUuid=self.id, row=[MatrixRow(values=row) for row in data_chunk]))
+                self.data_manager.process_data_from_node(self.id, Data(nodeUuid=self.id, dataset=pickle.dumps(data_chunk),timestamp=datetime.datetime.now().isoformat()))
         return self.data_manager.local_partition
     
     def _heartbeat_thread_broadcast(self):

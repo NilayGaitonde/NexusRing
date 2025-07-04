@@ -3,7 +3,8 @@ import numpy as np
 from uhashring import HashRing
 import json
 import hashlib
-from data_sharing_pb2 import Data, MatrixRow
+from data_sharing_pb2 import Data
+import pickle
 
 class DataManager:
     """
@@ -55,16 +56,8 @@ class DataManager:
         if data_chunk_proto.nodeUuid != source_node_id:
             print(f"Sender ID {data_chunk_proto.nodeUuid} does not match expected source ID {source_node_id}. Ignoring data.")
             return
-        matrix = np.zeros((0, len(data_chunk_proto.row[0].values)), dtype=float) if data_chunk_proto.row else np.zeros((0, 0), dtype=float)
-        for row_proto in data_chunk_proto.row:
-            if len(row_proto.values) > 0:
-                matrix_row = np.array(row_proto.values)
-                if matrix.size == 0:
-                    matrix = matrix_row
-                else:
-                    matrix = np.vstack((matrix, matrix_row))
-        
-        self.local_partition = matrix
+        self.local_partition = pickle.loads(data_chunk_proto.dataset)
+        print(f"Received {len(self.local_partition)} shape data")
 
     def print_data(self):
         """

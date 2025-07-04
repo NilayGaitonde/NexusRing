@@ -8,7 +8,10 @@ The ModelManager class *will not* implement/force a forward or backward pass on 
 """
 from typing import Literal, get_args, Any, Union
 import numpy as np
-from data_sharing_pb2 import Data, MatrixRow
+import io
+from data_sharing_pb2 import Data
+import pickle
+import torch
 _FRAMEWORKS = Literal["pytorch","tensorflow","mlx","jax"]
 
 class ModelManager:
@@ -133,23 +136,19 @@ class ModelManager:
         if self.model is None:
             raise RuntimeError("Model is not loaded. Please load a model before getting parameters.")
         if self.framework == 'pytorch':
-            state_dict = self.model.state_dict()
-            return {name: param.cpu().numpy() for name, param in state_dict.items()}
+            return self.model.state_dict()
         elif self.framework == 'tensorflow':
-            return {var.name: var.numpy() for var in self.model.trainable_variables}
+            return self.model.get_weights()
     
-    def set_model_paramaters(self, parameters: dict):
+    def set_model_paramaters(self, params: dict):
         if self.model is None:
             raise RuntimeError("Model is not loaded. Please load a model before setting parameters.")
         if self.framework == 'pytorch':
             import torch
-            state_dict = {name: torch.tensor(param) for name, param in parameters.items()}
-            self.model.load_state_dict(state_dict)
+            self.model.load_state_dict(params)
         elif self.framework == 'tensorflow':
             import tensorflow as tf
-            for var in self.model.trainable_variables:
-                if var.name in parameters:
-                    var.assign(tf.convert_to_tensor(parameters[var.name], dtype=tf.float32))
+            self.model.set_weights(params)
         else:
             raise ValueError(f"Setting parameters not implemented for framework: {self.framework}")
 
@@ -208,17 +207,24 @@ class ModelManager:
             sender_identity (str): The identity of the node sending the weights.
             model_info_proto (Data): The protobuf message containing model information and weights.
         """
-        weight_shapes = self.get_weight_shapes()
+        # weight_shapes = self.get_weight_shapes()
         if sender_identity != model_info_proto.nodeUuid:
             raise RuntimeError(f"Sender ID {model_info_proto.nodeUuid} does not match expected source ID {sender_identity}. Ignoring data.")
-        state_dict = dict()
-        for row_proto in model_info_proto.model_info:
-            # print(row_proto.model_parameter_names,"\t",len(row_proto.model_parameter_values),type(row_proto.model_parameter_values))
-            name_shape = weight_shapes.get(row_proto.model_parameter_names)
-            np_val = np.array(row_proto.model_parameter_values).reshape(name_shape)
-            state_dict[row_proto.model_parameter_names] = np_val
+        serialised_state_buffer = model_info_proto.model_state_dict
+        if self.framework.lower() == "pytorch":
+            buffer = io.BytesIO(serialised_state_buffer)
+            received_state_dict = torch.load(buffer)
+            self.set_model_paramaters(received_state_dict)
+        else:
+            deserialized_tf_weights = pickle.loads(serialised_state_buffer)
+            self.set_model_paramaters(deserialized_tf_weights)
+        # for row_proto in model_info_proto.model_info:
+        #     # print(row_proto.model_parameter_names,"\t",len(row_proto.model_parameter_values),type(row_proto.model_parameter_values))
+        #     name_shape = weight_shapes.get(row_proto.model_parameter_names)
+        #     np_val = np.array(row_proto.model_parameter_values).reshape(name_shape)
+        #     state_dict[row_proto.model_parameter_names] = np_val
 
-        self.set_model_paramaters(state_dict)
+        # self.set_model_paramaters(state_dict)
         return self.model
 if __name__=="__main__":
     from simplemlp import PyTorchSimpleNN
