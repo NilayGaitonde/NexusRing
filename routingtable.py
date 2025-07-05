@@ -63,7 +63,7 @@ class RoutingTable:
                     self.table[node_id]={"Timestamp":timestamp,"Seqn Number":seqn_number,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip}
 
         # Remove the nodes that haven't been updated for a while
-        self.cleanup()
+        # self.cleanup()
         
     def cleanup(self):
         """

@@ -75,9 +75,13 @@ class Node:
         Starts the node's discovery process, which includes setting up communication threads.
         This method should be called to initiate the node's functionality.
         """
-        discovery_thread = threading.Thread(target=self.discovery)
-        discovery_thread.daemon = True
-        discovery_thread.start()
+        try:
+            discovery_thread = threading.Thread(target=self.discovery)
+            discovery_thread.daemon = True
+            discovery_thread.start()
+        except KeyboardInterrupt:
+            self.stop_event.set()
+            self.communication_manager.close_all_sockets()
     
     def add_model(self,model:Any,framework: _FRAMEWORKS,model_weights:Any,optimizer:Any=None,criterion:Any=None) -> Any:
         """
@@ -96,13 +100,13 @@ class Node:
             optimizer=optimizer,
             criterion=criterion
         )
-        print("Adding model")
         self.communication_manager.init_weights.clear()
         self.communication_manager.model_manager = self.model_manager
         self.model_manager.load_model(model_path=model,model_weights=model_weights)
         if self.is_main_node.lower() == "false":
             self.communication_manager.request_model_weights()
             self.communication_manager.init_weights.wait()
+        print(self.model_manager)
         return self.model_manager.model        
 
     def discovery(self):
@@ -116,7 +120,6 @@ class Node:
         It keeps the main thread alive until a shutdown signal (e.g., KeyboardInterrupt) is received,
         then gracefully stops all child threads.
         """
-        print(f"Node ID: {self.id}")
         heartbeat_thread = threading.Thread(target=self.communication_manager._heartbeat_thread_broadcast)
         scan_heartbeat_thread = threading.Thread(target=self.communication_manager._scan_heartbeat_broadcast)
         router_thread = threading.Thread(target=self.communication_manager._router_thread)
