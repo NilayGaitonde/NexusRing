@@ -1,10 +1,11 @@
-from typing import List, Any, Union, Dict
+from typing import List, Any, Union, Dict, Iterator
 import numpy as np
 from uhashring import HashRing
 import json
 import hashlib
-from data_sharing_pb2 import Data
+from data_sharing_pb2 import Data, TensorInfo
 import pickle
+from torch.utils.data import DataLoader
 
 class DataManager:
     """
@@ -18,33 +19,54 @@ class DataManager:
     def __repr__(self):
         return f"DataManager(nodes={self.nodes})"
     
-    def get_data_partitions(self,data:Union[np.ndarray, List[Dict], List[Any]]) -> List[List[Any]]:
+    def get_data_partitions(self, data_iterator: Iterator[Any]) -> Dict[str, List[List[np.ndarray]]]:
         """
-        Returns the data partitions for each node
-        Args:
-            data (list): Data to be partitioned
-        Returns:
-            list: List of data partitions for each node
+        Takes a framework-agnostic data iterator and partitions its batches
+        across nodes using consistent hashing.
+
+        Note: This implementation is for demonstration. A truly decentralized
+        system would avoid loading the entire dataset on one node.
         """
-        distributed_data = {node_id: [] for node_id in self.nodes}
-        rows_to_process = list()
-        if isinstance(data, np.ndarray):
-            if data.ndim == 0:
-                rows_to_process = [data.item()]
-            elif data.ndim == 1:
-                rows_to_process = [data]
+        batches_to_distribute = []
+        distributed_batches = {node_id: [] for node_id in self.nodes}
+
+        for batch_components in data_iterator:
+            current_batch_np = []
+            if isinstance(batch_components, (tuple, list)):
+                for item in batch_components:
+                    if hasattr(item, 'cpu') and hasattr(item, 'numpy'):
+                        current_batch_np.append(item.cpu().numpy())
+                    elif hasattr(item, 'numpy'):
+                        current_batch_np.append(item.numpy())
+                    elif isinstance(item, np.ndarray):
+                        current_batch_np.append(item)
+                    else:
+                        raise TypeError(f"Unsupported data type within batch: {type(item)}")
+            elif hasattr(batch_components, 'cpu') and hasattr(batch_components, 'numpy'):
+                current_batch_np.append(batch_components.cpu().numpy())
+            elif hasattr(batch_components, 'numpy'):
+                current_batch_np.append(batch_components.numpy())
+            elif isinstance(batch_components, np.ndarray):
+                current_batch_np.append(batch_components)
             else:
-                rows_to_process = [data[i] for i in range(data.shape[0])]
-        elif isinstance(data, list):
-            rows_to_process = data
-        else:
-            raise TypeError("Unsupported data type for get_data_distribution. Expected np.ndarray or list.")
-        
-        for row in rows_to_process:
-            bucket = self._consistent_hash_row_string(row)
-            distributed_data[bucket].append(row)
-        
-        return distributed_data
+                raise TypeError(f"Unsupported batch type from iterator: {type(batch_components)}")
+            
+            batches_to_distribute.append(current_batch_np)
+
+        for batch in batches_to_distribute:
+            if not batch:
+                continue
+            key = self._get_batch_string(batch[0])
+            bucket = self._consistent_hash_row_string(key)
+            distributed_batches[bucket].append(batch)
+            
+        for node_id, batches in distributed_batches.items():
+            print(f"Node {node_id} has {len(batches)} batches, {type(batches[0][0])}")
+        return distributed_batches
+    
+    def deserialize_numpy_array(self,tensor_info: TensorInfo) -> np.ndarray:
+        """Converts a TensorInfo protobuf message back to a NumPy array."""
+        return np.frombuffer(tensor_info.data, dtype=np.dtype(tensor_info.dtype)).reshape(tensor_info.shape)
 
     def process_data_from_node(self, source_node_id:str, data_chunk_proto:Data) -> None:
         """
@@ -56,9 +78,12 @@ class DataManager:
         if data_chunk_proto.nodeUuid != source_node_id:
             print(f"Sender ID {data_chunk_proto.nodeUuid} does not match expected source ID {source_node_id}. Ignoring data.")
             return
-        self.local_partition = pickle.loads(data_chunk_proto.dataset)
-        print(f"Received {len(self.local_partition)} shape data")
-
+        deserialized_batch_tensors = []
+        for tensor_info in data_chunk_proto.tensors:
+            deserialized_batch_tensors.append(self.deserialize_numpy_array(tensor_info))
+        self.local_partition = deserialized_batch_tensors
+        print(f"Received batch with {len(self.local_partition)} tensors. Example shape of first tensor: {self.local_partition[0].shape}")
+        
     def print_data(self):
         """
         Prints the local data partition for debugging purposes.
@@ -106,15 +131,58 @@ class DataManager:
         else:
             return str(row)
     
-    def _consistent_hash_row_string(self,row:Any) -> str:
-        key = self._get_row_string(row)
+    def _get_batch_string(self,batch:Union[np.ndarray, List[Any]]) -> str:
+        """
+            Converts a batch of data to a concatenated string that will be hashed
+
+            Args:
+                batch (Union[np.ndarray, List[Any]]): Input batch which may be a numpy array or list
+
+            Returns:
+                str: A concatenated string of the batch
+        
+        """
+        if isinstance(batch,np.ndarray):
+            return json.dumps(batch.tolist(), separators=(',', ':'), sort_keys=False)
+        elif isinstance(batch, list):
+            return ';'.join(map(str, batch))
+        else:
+            return str(batch)
+    
+    def _consistent_hash_row_string(self,key:str) -> str:
         hash_key = hashlib.sha256(key.encode("utf-8")).hexdigest()
         bucket = self.hr.get_node(hash_key)
         return bucket
 
 if __name__ == "__main__":
+    import numpy as np
+    from node import Node
+    import sys
+    import threading
+    import time
+    from simplemlp import PyTorchSimpleNN, NumSymDataset, HandwritingRecogniser
+    import torch
+    import warnings
+    from torchvision.transforms import ToTensor,v2
+    from torch.utils.data import DataLoader, Dataset
+
+    numsym_compose = v2.Compose([
+        v2.RandomAdjustSharpness(2),
+        v2.RandomHorizontalFlip(p=0.3),
+        v2.RandomRotation(degrees=15),
+        v2.ToDtype(torch.float32, scale=True),
+        v2.Resize((28, 28)),
+        v2.ToTensor(),
+    ])
+
     dm = DataManager(nodes=["Node1", "Node2", "Node3"])
-    data = np.random.randn(100,100,100)
-    partitions = dm.get_data_partitions(data)
-    for node, partition in partitions.items():
-        print(f"Node: {node}, Partition len: {len(partition)}")
+    test = NumSymDataset("/Users/nilaygaitonde/Documents/Projects/Maths/datasets/symbols",transform=numsym_compose)
+    test_loader = DataLoader(test,batch_size=512,shuffle=True)
+    print(type(test_loader))
+
+    data = np.random.rand(100,10)
+    key = dm._get_batch_string(data)
+    bucket = dm._consistent_hash_row_string(key)
+    # partitions = dm.get_data_partitions(test_loader)
+    # for node, partition in partitions.items():
+    #     print(f"Node: {node}, Partition len: {len(partition)}")

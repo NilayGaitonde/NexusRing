@@ -9,59 +9,42 @@ from node import Node
 import sys
 import threading
 import time
-from simplemlp import PyTorchSimpleNN
+from simplemlp import PyTorchSimpleNN, NumSymDataset, HandwritingRecogniser
 import torch
 import warnings
-warnings.filterwarnings("ignore", category=DeprecationWarning) 
+from torchvision.transforms import ToTensor,v2
+from torch.utils.data import DataLoader, Dataset
+warnings.filterwarnings("ignore")
 
-def compare_state_dicts(sd1, sd2, rtol=1e-05, atol=1e-08):
-    if len(sd1) != len(sd2):
-        print(f"State dicts have different number of keys: {len(sd1)} vs {len(sd2)}")
-        return False
+numsym_compose = v2.Compose([
+    v2.RandomAdjustSharpness(2),
+    v2.RandomHorizontalFlip(p=0.3),
+    v2.RandomRotation(degrees=15),
+    v2.ToDtype(torch.float32, scale=True),
+    v2.Resize((28, 28)),
+    v2.ToTensor(),
+])
 
-    for key in sd1:
-        if key not in sd2:
-            print(f"Key '{key}' found in first state_dict but not in second.")
-            return False
-        
-        tensor1 = sd1[key]
-        tensor2 = sd2[key]
-
-        # Check if they are tensors (to avoid issues with non-tensor metadata if any)
-        if not (isinstance(tensor1, torch.Tensor) and isinstance(tensor2, torch.Tensor)):
-            print(f"Key '{key}' values are not both tensors. Skipping direct comparison.")
-            if tensor1 != tensor2: # Fallback for non-tensor (e.g., bool/int metadata)
-                print(f"Non-tensor value mismatch for key '{key}': {tensor1} vs {tensor2}")
-                return False
-            continue
-
-        if not torch.allclose(tensor1, tensor2, rtol=rtol, atol=atol):
-            print(f"Mismatch for key '{key}'!")
-            print(f"  Node1 value: {tensor1}")
-            print(f"  Node2 value: {tensor2}")
-            print(f"  Difference (abs): {(tensor1 - tensor2).abs().max().item()}")
-            return False
-    
-    print("All parameters are synchronized (within tolerance).")
-    return True
-
-
-data = np.random.randn(100,100)
+# node initialisation
 node = Node(heartbeat_thread_port=int(sys.argv[1]),router_thread_port=int(sys.argv[2]),data_thread_port=int(sys.argv[3]),introductionNodeIPAddress=sys.argv[4],nodeID=sys.argv[6],isMainNode=sys.argv[5])
 node.begin()
-time.sleep(10)
+
+data = np.random.rand(1000,10)
+
+# model and data creating
 model = PyTorchSimpleNN()
-print("========")
+test = NumSymDataset("/Users/nilaygaitonde/Documents/Projects/Maths/datasets/symbols",transform=numsym_compose)
+test_loader = DataLoader(test,batch_size=512,shuffle=True)
+model = HandwritingRecogniser(len(test.classes))
+
+model = node.add_model(model, framework="pytorch", model_weights=model.state_dict())
+torch.save(model.state_dict(), f"{sys.argv[6]}.pth")
 if sys.argv[6] == "Node1":
     print("ADDING DATA")
-    node.add_data(data)
-    print("Adding model")
-    # torch.save(model.state_dict(),f"Node1.pth")
-model = node.add_model(model, framework="pytorch", model_weights=model.state_dict())
-torch.save(model.state_dict(),f"{sys.argv[6]}.pth")
-print("======")
-print(f"Node has {len(node.communication_manager.data_manager.local_partition)} rows of data")
-time.sleep(5)
-print(f"Comparing Node1 with {sys.argv[6]}")
-compare_state_dicts(torch.load("Node1.pth", weights_only=True), torch.load(f"{sys.argv[6]}.pth", weights_only=True))
+    node.add_data(iter(test_loader))
+    # torch.save(model.state_dict(), "Node1.pth")
+
+# data = node.get_data(framework="pytorch")
+# node.compare_state_dicts(sd1=torch.load("Node1.pth", weights_only=True), sd2=model.state_dict())
+
 time.sleep(200)

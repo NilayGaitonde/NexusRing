@@ -24,15 +24,17 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x12\x64\x61ta_sharing.proto\"\xd0\x01\n\x04\x44\x61ta\x12\x10\n\x08nodeUuid\x18\x01 \x01(\t\x12\x0f\n\x07\x64\x61taset\x18\x02 \x01(\x0c\x12\x1d\n\tdata_type\x18\x03 \x01(\x0e\x32\n.Data.type\x12\x11\n\ttimestamp\x18\x04 \x01(\t\x12\x15\n\rdata_batch_id\x18\x05 \x01(\t\x12\x18\n\x10model_state_dict\x18\x06 \x01(\x0c\"B\n\x04type\x12\x0b\n\x07UNKNOWN\x10\x00\x12\x0e\n\nDATA_CHUNK\x10\x01\x12\x0f\n\x0bMODEL_STATE\x10\x02\x12\x0c\n\x08GRADIENT\x10\x03\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x12\x64\x61ta_sharing.proto\"8\n\nTensorInfo\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\x0c\x12\r\n\x05shape\x18\x02 \x03(\x03\x12\r\n\x05\x64type\x18\x03 \x01(\t\"\xdd\x01\n\x04\x44\x61ta\x12\x10\n\x08nodeUuid\x18\x01 \x01(\t\x12\x1c\n\x07tensors\x18\x02 \x03(\x0b\x32\x0b.TensorInfo\x12\x1d\n\tdata_type\x18\x03 \x01(\x0e\x32\n.Data.type\x12\x11\n\ttimestamp\x18\x04 \x01(\t\x12\x15\n\rdata_batch_id\x18\x05 \x01(\t\x12\x18\n\x10model_state_dict\x18\x06 \x01(\x0c\"B\n\x04type\x12\x0b\n\x07UNKNOWN\x10\x00\x12\x0e\n\nDATA_CHUNK\x10\x01\x12\x0f\n\x0bMODEL_STATE\x10\x02\x12\x0c\n\x08GRADIENT\x10\x03\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'data_sharing_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
-  _globals['_DATA']._serialized_start=23
-  _globals['_DATA']._serialized_end=231
-  _globals['_DATA_TYPE']._serialized_start=165
-  _globals['_DATA_TYPE']._serialized_end=231
+  _globals['_TENSORINFO']._serialized_start=22
+  _globals['_TENSORINFO']._serialized_end=78
+  _globals['_DATA']._serialized_start=81
+  _globals['_DATA']._serialized_end=302
+  _globals['_DATA_TYPE']._serialized_start=236
+  _globals['_DATA_TYPE']._serialized_end=302
 # @@protoc_insertion_point(module_scope)

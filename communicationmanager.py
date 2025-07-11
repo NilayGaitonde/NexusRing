@@ -8,7 +8,7 @@ from typing import Any, Union, List
 import zmq
 from nodes_pb2 import NodeID, NodeIDs
 import numpy as np
-from data_sharing_pb2 import Data
+from data_sharing_pb2 import Data, TensorInfo
 import io
 import pickle
 import datetime
@@ -78,55 +78,76 @@ class CommunicationManager:
         except zmq.error.ZMQError as e:
             print(f"{self.id} ZMQ Error sending 'hello' to {target_node_id}: {e}")
     
-    def send_data_to_node(self, target_node_id:str, data_chunk:List[Any]):
+
+    def _serialise_numpy_array(self,array:np.ndarray) -> TensorInfo:
+        return TensorInfo(
+            data = array.tobytes(),
+            shape = list(array.shape),
+            dtype = array.dtype.name,
+        )
+
+    def send_data_to_node(self, target_node_id: str, batches: List[List[Any]]) -> None:
         """
-        Sends a data chunk to a specific node identified by target_node_id.
+        Sends all batches for a target node, one by one.
         Args:
             target_node_id (str): The ID of the target node to send data to.
-            data_chunk (List[Any]): This will be the entire matrix that is to be sent to the target node.
+            batches (List[List[Any]]): All batches to be sent to this node.
         """
-        
         target_info = self.routing_table.table.get(target_node_id)
         if not target_info:
             print(f"Target node {target_node_id} not found in routing table.")
             return
-        target_ip = target_info["IP"]
-        target_port = target_info["Data Port"]
+
         dealer_socket = self.data_dealer_sockets.get(target_node_id)
         if not dealer_socket:
+            target_ip = target_info["IP"]
+            target_port = target_info["Data Port"]
             try:
                 dealer_socket = self.context.socket(zmq.DEALER)
                 dealer_socket.setsockopt_string(zmq.IDENTITY, self.id)
                 dealer_socket.connect(f'tcp://{target_ip}:{target_port}')
                 self.data_dealer_sockets[target_node_id] = dealer_socket
             except zmq.error.ZMQError as e:
-                print(f"CM {self.id}: ZMQ Error connecting DEALER to {target_node_id} ({target_ip}:{target_port}): {e}")
+                print(f"CM {self.id}: ZMQ Error connecting DEALER to {target_node_id}: {e}")
                 return
-        data_proto = Data()
-        data_proto.nodeUuid = self.id
-        data_proto.timestamp = datetime.datetime.now().isoformat()
-        if not isinstance(data_chunk, np.ndarray):
-            # Convert list/tensor to numpy array if necessary
-            if isinstance(data_chunk, (list, tuple)):
-                data_chunk = np.array(data_chunk)
-            elif hasattr(data_chunk, 'cpu') and hasattr(data_chunk, 'numpy'): # PyTorch tensor
-                data_chunk = data_chunk.cpu().numpy()
-            elif hasattr(data_chunk, 'numpy'): # TensorFlow tensor
-                data_chunk = data_chunk.numpy()
-            else:
-                raise TypeError(f"Unsupported data_chunk type for serialization: {type(data_chunk)}")
 
-        data_proto.data_type = Data.DATA_CHUNK
-        data_proto.dataset = pickle.dumps(data_chunk)
-        try:
-            dealer_socket.send(data_proto.SerializeToString())
-            print(f"{self.id} sent data to {target_node_id} @ {target_port}:{len(data_chunk)}")
-        except zmq.error.Again:
-            print(f"{self.id} failed to send data to {target_node_id}: socket not ready.")
-        except zmq.error.ZMQError as e:
-            print(f"{self.id} ZMQ Error sending data to {target_node_id}: {e}")
-            if target_node_id in self.data_dealer_sockets:
-                self.data_dealer_sockets.pop(target_node_id).close()
+        # Iterate over each batch and send it
+        for batch in batches:
+            # Convert each item in the current batch to a NumPy array
+            numpy_batch = []
+            for item in batch:
+                if not isinstance(item, np.ndarray):
+                    if hasattr(item, 'cpu') and hasattr(item, 'numpy'):
+                        numpy_batch.append(item.cpu().numpy())
+                    elif hasattr(item, 'numpy'):
+                        numpy_batch.append(item.numpy())
+                    elif isinstance(item, (list, tuple)):
+                        numpy_batch.append(np.array(item))
+                    else:
+                        print(f"Unsupported type {type(item)} within batch. Skipping.")
+                        continue
+                else:
+                    numpy_batch.append(item)
+            
+            # Serialize all numpy arrays from this single batch
+            tensor_infos = [self._serialise_numpy_array(n) for n in numpy_batch]
+
+            data_proto = Data(
+                nodeUuid=self.id,
+                timestamp=datetime.datetime.now().isoformat(),
+                data_type=Data.DATA_CHUNK,
+                tensors=tensor_infos # Correct protobuf field name
+            )
+            
+            try:
+                dealer_socket.send(data_proto.SerializeToString())
+                # print(f"{self.id} sent a batch to {target_node_id}.")
+            except zmq.error.Again:
+                print(f"{self.id} failed to send data to {target_node_id}: socket not ready.")
+            except zmq.error.ZMQError as e:
+                print(f"{self.id} ZMQ Error sending data to {target_node_id}: {e}")
+                if target_node_id in self.data_dealer_sockets:
+                    self.data_dealer_sockets.pop(target_node_id).close()
         
     def sync_initial_weights(self,sender_identity:str):
         """
@@ -176,12 +197,11 @@ class CommunicationManager:
                 return
         try:
             dealer_socket.send(serialized_data)
-            print(f"{self.id} sent model weights to {sender_identity}")
+            # print(f"{self.id} sent model weights to {sender_identity}")
         except zmq.error.ZMQError as e:
             print(f"{self.id} ZMQ Error sending model weights to {sender_identity}: {e}")
     
     def _data_receiver_loop(self):
-        print(f"connected to {self.data_port}")
         self.data_router_socket.bind(f'tcp://{self.ip}:{self.data_port}')
         poller = zmq.Poller()
         poller.register(self.data_router_socket, zmq.POLLIN)
@@ -217,17 +237,25 @@ class CommunicationManager:
             
             time.sleep(0.01)
 
-    def chunk_and_send_data(self, data:Union[np.ndarray, List[Any]]) -> None:
+    def chunk_and_send_data(self, data:Union[np.ndarray, List[Any], Any]) -> None:
         """
         This function is a wrapper for the DataManager.get_data_partitions method.
         Once partitioned it sends the data to all nodes in the routing table except itself.
         """
-        partitions = self.data_manager.get_data_partitions(data)
-        for node_id, data_chunk in partitions.items():
+        distributed_batches = self.data_manager.get_data_partitions(data)
+        for node_id, batches in distributed_batches.items():
             if node_id != self.id:
-                self.send_data_to_node(node_id, data_chunk)
+                self.send_data_to_node(node_id, batches)
             else:
-                self.data_manager.process_data_from_node(self.id, Data(nodeUuid=self.id, dataset=pickle.dumps(data_chunk),timestamp=datetime.datetime.now().isoformat()))
+                for batch in batches:
+                    tensor_infos = [self._serialise_numpy_array(item) for item in batch]
+                    data_proto = Data(
+                        nodeUuid=self.id,
+                        timestamp=datetime.datetime.now().isoformat(),
+                        data_type=Data.DATA_CHUNK,
+                        tensors=tensor_infos # This is the correct protobuf field name
+                    )
+                    self.data_manager.process_data_from_node(self.id, data_proto)
         return self.data_manager.local_partition
     
     def _heartbeat_thread_broadcast(self):

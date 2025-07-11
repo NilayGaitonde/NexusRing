@@ -1,8 +1,13 @@
 syntax = "proto3";
+message TensorInfo{
+    bytes data = 1;
+    repeated int64 shape = 2;
+    string dtype = 3;
+}
 
 message Data{
     string nodeUuid = 1; // UUID of the node sending the data
-    bytes dataset = 2; // bytes for the data
+    repeated TensorInfo tensors = 2; // List of tensors being sent
     enum type{
         UNKNOWN = 0;
         DATA_CHUNK = 1;

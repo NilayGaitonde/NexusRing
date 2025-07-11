@@ -79,10 +79,42 @@ class Node:
             discovery_thread = threading.Thread(target=self.discovery)
             discovery_thread.daemon = True
             discovery_thread.start()
+            time.sleep(10)
         except KeyboardInterrupt:
             self.stop_event.set()
             self.communication_manager.close_all_sockets()
-    
+
+    def _compare_state_dicts(self, sd1, sd2, rtol=1e-05, atol=1e-08):
+        if len(sd1) != len(sd2):
+            print(f"State dicts have different number of keys: {len(sd1)} vs {len(sd2)}")
+            return False
+
+        for key in sd1:
+            if key not in sd2:
+                print(f"Key '{key}' found in first state_dict but not in second.")
+                return False
+            
+            tensor1 = sd1[key]
+            tensor2 = sd2[key]
+
+            # Check if they are tensors (to avoid issues with non-tensor metadata if any)
+            if not (isinstance(tensor1, torch.Tensor) and isinstance(tensor2, torch.Tensor)):
+                print(f"Key '{key}' values are not both tensors. Skipping direct comparison.")
+                if tensor1 != tensor2: # Fallback for non-tensor (e.g., bool/int metadata)
+                    print(f"Non-tensor value mismatch for key '{key}': {tensor1} vs {tensor2}")
+                    return False
+                continue
+
+            if not torch.allclose(tensor1, tensor2, rtol=rtol, atol=atol):
+                print(f"Mismatch for key '{key}'!")
+                print(f"  Node1 value: {tensor1}")
+                print(f"  Node2 value: {tensor2}")
+                print(f"  Difference (abs): {(tensor1 - tensor2).abs().max().item()}")
+                return False
+        
+        print("All parameters are synchronized (within tolerance).")
+        return True
+
     def add_model(self,model:Any,framework: _FRAMEWORKS,model_weights:Any,optimizer:Any=None,criterion:Any=None) -> Any:
         """
         Adds a model to the node's model manager. It is also a wrapper function for the ModelManager.load_model() function
@@ -106,9 +138,12 @@ class Node:
         if self.is_main_node.lower() == "false":
             self.communication_manager.request_model_weights()
             self.communication_manager.init_weights.wait()
-        print(self.model_manager)
         return self.model_manager.model        
 
+    def get_data(self,framework: _FRAMEWORKS):
+        pass
+        # if framework == "pytorch":
+        #     return
     def discovery(self):
         """
         Starts all the necessary threads for node discovery and information sharing:
