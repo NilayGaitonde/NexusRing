@@ -24,17 +24,25 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x12\x64\x61ta_sharing.proto\"8\n\nTensorInfo\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\x0c\x12\r\n\x05shape\x18\x02 \x03(\x03\x12\r\n\x05\x64type\x18\x03 \x01(\t\"\xdd\x01\n\x04\x44\x61ta\x12\x10\n\x08nodeUuid\x18\x01 \x01(\t\x12\x1c\n\x07tensors\x18\x02 \x03(\x0b\x32\x0b.TensorInfo\x12\x1d\n\tdata_type\x18\x03 \x01(\x0e\x32\n.Data.type\x12\x11\n\ttimestamp\x18\x04 \x01(\t\x12\x15\n\rdata_batch_id\x18\x05 \x01(\t\x12\x18\n\x10model_state_dict\x18\x06 \x01(\x0c\"B\n\x04type\x12\x0b\n\x07UNKNOWN\x10\x00\x12\x0e\n\nDATA_CHUNK\x10\x01\x12\x0f\n\x0bMODEL_STATE\x10\x02\x12\x0c\n\x08GRADIENT\x10\x03\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x12\x64\x61ta_sharing.proto\"8\n\nTensorInfo\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\x0c\x12\r\n\x05shape\x18\x02 \x03(\x03\x12\r\n\x05\x64type\x18\x03 \x01(\t\"\x1e\n\tBatchList\x12\x11\n\tbatch_ids\x18\x01 \x03(\t\"\xd7\x01\n\x0c\x44\x61taManifest\x12\x13\n\x0bmanifest_id\x18\x01 \x01(\t\x12\x16\n\x0esource_node_id\x18\x02 \x01(\t\x12\x11\n\ttimestamp\x18\x03 \x01(\t\x12\x31\n\npartitions\x18\x04 \x03(\x0b\x32\x1d.DataManifest.PartitionsEntry\x12\x15\n\rtotal_batches\x18\x05 \x01(\x05\x1a=\n\x0fPartitionsEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\x19\n\x05value\x18\x02 \x01(\x0b\x32\n.BatchList:\x02\x38\x01\"\xdd\x01\n\x04\x44\x61ta\x12\x10\n\x08nodeUuid\x18\x01 \x01(\t\x12\x1c\n\x07tensors\x18\x02 \x03(\x0b\x32\x0b.TensorInfo\x12\x1d\n\tdata_type\x18\x03 \x01(\x0e\x32\n.Data.type\x12\x11\n\ttimestamp\x18\x04 \x01(\t\x12\x15\n\rdata_batch_id\x18\x05 \x01(\t\x12\x18\n\x10model_state_dict\x18\x06 \x01(\x0c\"B\n\x04type\x12\x0b\n\x07UNKNOWN\x10\x00\x12\x0e\n\nDATA_CHUNK\x10\x01\x12\x0f\n\x0bMODEL_STATE\x10\x02\x12\x0c\n\x08GRADIENT\x10\x03\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
 _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'data_sharing_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
+  _globals['_DATAMANIFEST_PARTITIONSENTRY']._loaded_options = None
+  _globals['_DATAMANIFEST_PARTITIONSENTRY']._serialized_options = b'8\001'
   _globals['_TENSORINFO']._serialized_start=22
   _globals['_TENSORINFO']._serialized_end=78
-  _globals['_DATA']._serialized_start=81
-  _globals['_DATA']._serialized_end=302
-  _globals['_DATA_TYPE']._serialized_start=236
-  _globals['_DATA_TYPE']._serialized_end=302
+  _globals['_BATCHLIST']._serialized_start=80
+  _globals['_BATCHLIST']._serialized_end=110
+  _globals['_DATAMANIFEST']._serialized_start=113
+  _globals['_DATAMANIFEST']._serialized_end=328
+  _globals['_DATAMANIFEST_PARTITIONSENTRY']._serialized_start=267
+  _globals['_DATAMANIFEST_PARTITIONSENTRY']._serialized_end=328
+  _globals['_DATA']._serialized_start=331
+  _globals['_DATA']._serialized_end=552
+  _globals['_DATA_TYPE']._serialized_start=486
+  _globals['_DATA_TYPE']._serialized_end=552
 # @@protoc_insertion_point(module_scope)

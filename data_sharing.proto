@@ -5,6 +5,18 @@ message TensorInfo{
     string dtype = 3;
 }
 
+message BatchList {
+    repeated string batch_ids = 1;
+}
+
+message DataManifest {
+    string manifest_id = 1;
+    string source_node_id = 2;
+    string timestamp = 3;
+    map<string, BatchList> partitions = 4;
+    int32 total_batches = 5;
+}
+
 message Data{
     string nodeUuid = 1; // UUID of the node sending the data
     repeated TensorInfo tensors = 2; // List of tensors being sent
@@ -13,6 +25,7 @@ message Data{
         DATA_CHUNK = 1;
         MODEL_STATE = 2;
         GRADIENT = 3;
+        MANIFEST = 4;
     }
     type data_type = 3;
     string timestamp = 4; // ISO 8601 format

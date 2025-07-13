@@ -79,7 +79,6 @@ class Node:
             discovery_thread = threading.Thread(target=self.discovery)
             discovery_thread.daemon = True
             discovery_thread.start()
-            time.sleep(10)
         except KeyboardInterrupt:
             self.stop_event.set()
             self.communication_manager.close_all_sockets()
@@ -140,10 +139,35 @@ class Node:
             self.communication_manager.init_weights.wait()
         return self.model_manager.model        
 
-    def get_data(self,framework: _FRAMEWORKS):
-        pass
-        # if framework == "pytorch":
-        #     return
+    def get_data(self):
+        self.communication_manager.wait_for_data.wait()
+        print("Received all the data properly")
+        framework = self.communication_manager.model_manager.framework if self.communication_manager.model_manager.framework is not None else None
+        print(f"Total batches received: {len(self.communication_manager.data_manager.local_partition)}")
+        # print(len(self.communication_manager.data_manager.local_partition[0]), "batches received")
+        if framework is not None:
+            if str(framework).lower() == "pytorch":
+                class BatchedNumpyDataset(torch.utils.data.Dataset):
+                    def __init__(self, batches: list[np.ndarray]):
+                        self.batches = batches
+
+                    def __len__(self):
+                        return len(self.batches)
+
+                    def __getitem__(self, idx):
+                        batch_of_arrays = self.batches[idx]
+
+                        return tuple([torch.from_numpy(arr).float().squeeze().squeeze() for arr in batch_of_arrays])
+                
+                dataset = BatchedNumpyDataset(self.communication_manager.data_manager.local_partition)
+                return torch.utils.data.DataLoader(dataset,batch_size=1,shuffle=True)
+            else:
+                for i, data in enumerate(self.communication_manager.data_manager.local_partition):
+                    import tensorflow as tf
+                    self.communication_manager.data_manager.local_partition[i] = tf.convert_to_tensor(data)
+        else:
+            return self.communication_manager.data_manager.local_partition
+
     def discovery(self):
         """
         Starts all the necessary threads for node discovery and information sharing:
@@ -171,6 +195,7 @@ class Node:
         except KeyboardInterrupt:
             print("Shutting down...")
             self.stop_event.set()
+            self.communication_manager.context.term()
         finally:
             heartbeat_thread.join()
             scan_heartbeat_thread.join()

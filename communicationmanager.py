@@ -8,7 +8,7 @@ from typing import Any, Union, List
 import zmq
 from nodes_pb2 import NodeID, NodeIDs
 import numpy as np
-from data_sharing_pb2 import Data, TensorInfo
+from data_sharing_pb2 import Data, TensorInfo, DataManifest
 import io
 import pickle
 import datetime
@@ -34,9 +34,12 @@ class CommunicationManager:
         self.context = zmq.Context()
         self.data_dealer_sockets = {}
         self.data_router_socket = self.context.socket(zmq.ROUTER)
+        self.pub_socket = self.context.socket(zmq.PUB)
         self.model_manager:ModelManager = None
         self.hello_msg_recv = list()
         self.init_weights = threading.Event()
+        self.expected_batch_ids = list()
+        self.wait_for_data = threading.Event()
 
     def request_model_weights(self):
         """
@@ -219,7 +222,13 @@ class CommunicationManager:
 
                     # print(f"{self.id} received data from {sender_identity}, {received_data_proto.nodeUuid} with {len(received_data_proto.row)} rows")
                     if received_data_proto.data_type == Data.DATA_CHUNK:
+                        # no_of_batches_received += 1
                         self.data_manager.process_data_from_node(sender_identity, received_data_proto)
+                        # print(f"No. of expected batches: {len(self.expected_batch_ids)}")
+                        # print(f"No. of received batches: {len(self.data_manager.local_partition)}")
+                        if len(self.data_manager.local_partition) == len(self.expected_batch_ids):
+                            print(f"CM {self.id}: Received all expected batches: {len(self.data_manager.local_partition)}")
+                            self.wait_for_data.set()
                     elif received_data_proto.data_type == Data.MODEL_STATE:
                         model = self.model_manager.process_weights_from_node(sender_identity, received_data_proto)
                         self.init_weights.set()
@@ -237,12 +246,28 @@ class CommunicationManager:
             
             time.sleep(0.01)
 
+    def broadcast_manifest(self,manifest:DataManifest):
+        print("broadcasting manifest",manifest.manifest_id[:8])
+        try:
+            # for node_id, node_info in self.routing_table.table.items():
+            #     if node_id == self.id:
+            #         continue
+            #     else:
+            #         print("Sending manifest to",node_id)
+            #         self.pub_socket.bind(f'tcp://{node_info["IP"]}:{node_info["Heartbeat Port"]}')
+            self.pub_socket.send_multipart([b"MANIFEST", manifest.SerializeToString()])
+            print(f"Broadcasted manifest {manifest.manifest_id[:8]} to all nodes.")
+        except zmq.error.ZMQError as e:
+            print(f"Error broadcasting manifest: {e}")
+
     def chunk_and_send_data(self, data:Union[np.ndarray, List[Any], Any]) -> None:
         """
         This function is a wrapper for the DataManager.get_data_partitions method.
         Once partitioned it sends the data to all nodes in the routing table except itself.
         """
-        distributed_batches = self.data_manager.get_data_partitions(data)
+        manifest, distributed_batches = self.data_manager.get_data_partitions(data)
+        manifest.source_node_id = self.id
+        self.broadcast_manifest(manifest)
         for node_id, batches in distributed_batches.items():
             if node_id != self.id:
                 self.send_data_to_node(node_id, batches)
@@ -253,20 +278,30 @@ class CommunicationManager:
                         nodeUuid=self.id,
                         timestamp=datetime.datetime.now().isoformat(),
                         data_type=Data.DATA_CHUNK,
-                        tensors=tensor_infos # This is the correct protobuf field name
+                        tensors=tensor_infos
                     )
                     self.data_manager.process_data_from_node(self.id, data_proto)
+                self.wait_for_data.set()
         return self.data_manager.local_partition
     
+    def _handle_manifest_message(self, manifest:bytes) -> None:
+        """Deserializes and stores the manifest."""
+        
+        self.current_manifest = manifest
+        
+        if self.id in self.current_manifest.partitions:
+            expected_list = self.current_manifest.partitions[self.id].batch_ids
+            self.expected_batch_ids = set(expected_list)
+            print(f"Received manifest. Expecting {len(self.expected_batch_ids)} batches.")
+        else:
+            print("Received manifest but no batches are assigned to this node.")
     def _heartbeat_thread_broadcast(self):
         """
         Sends periodic heartbeat messages using a ZMQ PUB socket.
         These messages contain the node's UUID, current timestamp, sequence number,
         and its network configuration (ports, IP). The sequence number is incremented by 2.
         """
-        context = zmq.Context()
-        socket = context.socket(zmq.PUB)
-        socket.bind(f'tcp://{self.ip}:{self.heartbeat_thread_port}')
+        self.pub_socket.bind(f'tcp://{self.ip}:{self.heartbeat_thread_port}')
         # print("Broadcast thread started")
         try:
             with self.seqnNumber_lock:
@@ -279,7 +314,7 @@ class CommunicationManager:
                     self.nodeid_send.gossipPort = self.router_thread_port
                     self.nodeid_send.nodeIP = self.ip
                     self.nodeid_send.dataPort = self.data_port
-                    socket.send(self.nodeid_send.SerializeToString())
+                    self.pub_socket.send_multipart([b"HEARTBEAT",self.nodeid_send.SerializeToString()])
                     with self.routing_table.lock:
                         # print("Sending out a heartbeat signal")
                         self.seqnNumber += 2
@@ -287,12 +322,12 @@ class CommunicationManager:
                         self.routing_table.table[self.id]["Timestamp"] = curr_time
                     time.sleep(np.random.randint(0,5))
                 print("Shutting down broadcasting thread")
-                socket.close()
-                context.term()
+                self.pub_socket.close()
+                self.context.term()
         except Exception as e:
             print("Shutting down broadcasting thread...",{e})
-            socket.close()
-            context.term()
+            self.pub_socket.close()
+            self.context.term()
     
     def _scan_heartbeat_broadcast(self):
         """
@@ -300,12 +335,12 @@ class CommunicationManager:
         It parses the received node information and updates its local routing table.
         It connects to the introduction node's heartbeat port to discover other nodes.
         """
-        context = zmq.Context()
-        socket = context.socket(zmq.SUB)
-        socket.setsockopt_string(zmq.SUBSCRIBE, "")
+        socket = self.context.socket(zmq.SUB)
+        socket.setsockopt_string(zmq.SUBSCRIBE,"")
         # print("Scanner for broadcast thread started")
         if self.ip == self.introductionNodeIPAddress: # TODO: special case for testing
             predefined_nodes = [("127.0.0.1",self.heartbeat_thread_port+1 if self.heartbeat_thread_port < 5557 else self.heartbeat_thread_port-1)]
+            predefined_nodes.append(("127.0.0.1",5555))
             # predefined_nodes = [("127.0.0.1",5555),("127.0.0.1",5556),("127.0.0.1",5557),("127.0.0.1",5558)]
             socket.connect(f'tcp://{self.ip}:{self.heartbeat_thread_port}')
             for ip, port in predefined_nodes:
@@ -313,29 +348,41 @@ class CommunicationManager:
                     socket.connect(f'tcp://{ip}:{port}')
         else:
             socket.connect(f'tcp://{self.introductionNodeIPAddress}:{self.heartbeat_thread_port}')
+        print("Connected to introduction node heartbeat port",predefined_nodes)
+        print(f"Node {self.id[:8]} Scanner thread started, listening on tcp://{self.ip}:{self.heartbeat_thread_port}")
         try:
             while not self.stop_event.is_set():
-                message = socket.recv()
-                self.nodeid_send.ParseFromString(message)
-                nodeUuid = self.nodeid_send.nodeUuid
-                timestep = time.time()
-                seqnNumber = self.nodeid_send.seqnNumber
-                request_thread_port = self.nodeid_send.gossipPort
-                nodeIP = self.nodeid_send.nodeIP
-                subscriber_thread_port = self.nodeid_send.heartbeatPort
-                data_port = self.nodeid_send.dataPort
-                self.routing_table.add_route(node_id=nodeUuid,timestamp=timestep,seqn_number=seqnNumber,request_port=request_thread_port,heartbeat_port=subscriber_thread_port,ip=nodeIP,src="Scan",data_port=data_port)
-                self.data_manager._add_node(nodeUuid)
+                message_parts = socket.recv_multipart()
+                if len(message_parts) != 2:
+                    print(f"Received unexpected number of message parts: {len(message_parts)}")
+                    print(f"Full message received: {message_parts}")
+                    continue # Skip to the next message
+                    
+                topic = message_parts[0]
+                message = message_parts[1]
+                if topic.decode() == "HEARTBEAT":
+                    self.nodeid_send.ParseFromString(message)
+                    nodeUuid = self.nodeid_send.nodeUuid
+                    timestep = time.time()
+                    seqnNumber = self.nodeid_send.seqnNumber
+                    request_thread_port = self.nodeid_send.gossipPort
+                    nodeIP = self.nodeid_send.nodeIP
+                    subscriber_thread_port = self.nodeid_send.heartbeatPort
+                    data_port = self.nodeid_send.dataPort
+                    self.routing_table.add_route(node_id=nodeUuid,timestamp=timestep,seqn_number=seqnNumber,request_port=request_thread_port,heartbeat_port=subscriber_thread_port,ip=nodeIP,src="Scan",data_port=data_port)
+                    self.data_manager._add_node(nodeUuid)
+                elif topic.decode() == "MANIFEST":
+                    print("MANIFEST RECEIVEDDDD")
+                    manifest = DataManifest()
+                    manifest.ParseFromString(message)
+                    self._handle_manifest_message(manifest)
                 # print(self.routing_table)
                 # print(f"We have {len(self.routing_table.table)} values in the routing table")
-            # print("Shutting down scanning heartbeat thread...")
+            print("Shutting down scanning heartbeat thread...")
             socket.close()
-            context.term()
-            self.context.term()
         except Exception as e:
             print("Shutting down scanning heartbeat thread...",{e})
             socket.close()
-            context.term()
     
     def _router_thread(self):
         """

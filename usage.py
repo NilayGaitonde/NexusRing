@@ -30,21 +30,21 @@ node = Node(heartbeat_thread_port=int(sys.argv[1]),router_thread_port=int(sys.ar
 node.begin()
 
 data = np.random.rand(1000,10)
-
+time.sleep(10)
 # model and data creating
 model = PyTorchSimpleNN()
 test = NumSymDataset("/Users/nilaygaitonde/Documents/Projects/Maths/datasets/symbols",transform=numsym_compose)
 test_loader = DataLoader(test,batch_size=512,shuffle=True)
 model = HandwritingRecogniser(len(test.classes))
+print("Total number of rows",len(test))
 
 model = node.add_model(model, framework="pytorch", model_weights=model.state_dict())
 torch.save(model.state_dict(), f"{sys.argv[6]}.pth")
+node._compare_state_dicts(sd1=torch.load("Node1.pth", weights_only=True), sd2=model.state_dict())
 if sys.argv[6] == "Node1":
     print("ADDING DATA")
     node.add_data(iter(test_loader))
     # torch.save(model.state_dict(), "Node1.pth")
 
-# data = node.get_data(framework="pytorch")
-# node.compare_state_dicts(sd1=torch.load("Node1.pth", weights_only=True), sd2=model.state_dict())
-
-time.sleep(200)
+data = node.get_data()
+# time.sleep(200)

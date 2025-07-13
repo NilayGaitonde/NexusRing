@@ -3,9 +3,10 @@ import numpy as np
 from uhashring import HashRing
 import json
 import hashlib
-from data_sharing_pb2 import Data, TensorInfo
+from data_sharing_pb2 import Data, TensorInfo, DataManifest, BatchList
 import pickle
 from torch.utils.data import DataLoader
+import datetime
 
 class DataManager:
     """
@@ -18,8 +19,8 @@ class DataManager:
 
     def __repr__(self):
         return f"DataManager(nodes={self.nodes})"
-    
-    def get_data_partitions(self, data_iterator: Iterator[Any]) -> Dict[str, List[List[np.ndarray]]]:
+     
+    def get_data_partitions(self, data_iterator: Iterator[Any]) -> Union[DataManifest, Dict[str, List[List[np.ndarray]]]]:
         """
         Takes a framework-agnostic data iterator and partitions its batches
         across nodes using consistent hashing.
@@ -29,6 +30,8 @@ class DataManager:
         """
         batches_to_distribute = []
         distributed_batches = {node_id: [] for node_id in self.nodes}
+        total_batches = 0
+        partitions_for_manifest: Dict[str, BatchList] = {node_id: BatchList() for node_id in self.nodes}
 
         for batch_components in data_iterator:
             current_batch_np = []
@@ -59,10 +62,17 @@ class DataManager:
             key = self._get_batch_string(batch[0])
             bucket = self._consistent_hash_row_string(key)
             distributed_batches[bucket].append(batch)
-            
-        for node_id, batches in distributed_batches.items():
-            print(f"Node {node_id} has {len(batches)} batches, {type(batches[0][0])}")
-        return distributed_batches
+            partitions_for_manifest[bucket].batch_ids.append(key)
+            total_batches += 1
+        
+        manifest = DataManifest(
+            manifest_id=hashlib.sha256(str(partitions_for_manifest).encode()).hexdigest(),
+            timestamp=datetime.datetime.now().isoformat(),
+            total_batches=total_batches
+        )
+        for node_id, batch_list in partitions_for_manifest.items():
+            manifest.partitions[node_id].CopyFrom(batch_list)
+        return manifest, distributed_batches
     
     def deserialize_numpy_array(self,tensor_info: TensorInfo) -> np.ndarray:
         """Converts a TensorInfo protobuf message back to a NumPy array."""
@@ -81,9 +91,8 @@ class DataManager:
         deserialized_batch_tensors = []
         for tensor_info in data_chunk_proto.tensors:
             deserialized_batch_tensors.append(self.deserialize_numpy_array(tensor_info))
-        self.local_partition = deserialized_batch_tensors
-        print(f"Received batch with {len(self.local_partition)} tensors. Example shape of first tensor: {self.local_partition[0].shape}")
-        
+        self.local_partition.append(deserialized_batch_tensors)
+        # print(f"Received batch with {len(self.local_partition)} tensors. Example shape of first tensor: {self.local_partition[0].shape}")
     def print_data(self):
         """
         Prints the local data partition for debugging purposes.
