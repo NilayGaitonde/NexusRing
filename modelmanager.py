@@ -11,7 +11,7 @@ import numpy as np
 import io
 from data_sharing_pb2 import Data
 import pickle
-import torch
+import threading
 _FRAMEWORKS = Literal["pytorch","tensorflow","mlx","jax"]
 
 class ModelManager:
@@ -21,6 +21,7 @@ class ModelManager:
         self.framework = framework.lower()
         self.model = model if model is not None else ""
         self.device=""
+        self.init_weights = threading.Event()
     
     def find_gpus(self) -> bool:
         """
@@ -51,12 +52,13 @@ class ModelManager:
         else:
             raise ValueError(f"Unsupported framework: {self.framework}")
     
-    def load_model(self, model_path: Union[str, Any], model_weights: Any = None) -> None:
+    def load_model(self, model_path: Union[str, Any], model_weights: Any = None,force_device:str="cpu") -> None:
 
         """
         Loads the model into the ModelManager.
         - model_path (str or Any): The path to the model file or the model object itself.
         - model_weights (Any, optional): The weights of the model. If None, the model's state_dict will be used.
+        - force_model (str, optional): Force the model to be loaded on a specific device (e.g., 'cpu', 'cuda', 'mps'). Defaults to 'cpu'.
         """
         # Check GPU availability
         gpu_available = self.find_gpus()
@@ -136,6 +138,7 @@ class ModelManager:
         if self.model is None:
             raise RuntimeError("Model is not loaded. Please load a model before getting parameters.")
         if self.framework == 'pytorch':
+            import torch
             return self.model.state_dict()
         elif self.framework == 'tensorflow':
             return self.model.get_weights()
@@ -159,15 +162,16 @@ class ModelManager:
             raise RuntimeError("Optimizer is not set. Please set an optimizer before getting gradients.")
 
         if self.framework == "pytorch":
+            import torch
             for name, grad in gradients.items():
                 param = next((p for n, p in self.model.named_parameters() if n == name), None)
                 if param is not None:
                     # PyTorch accumulates gradients, so ensure they are zeroed before adding
                     # This method *adds* the received gradients to param.grad
                     if param.grad is None:
-                        param.grad = torch.from_numpy(grad).float().to(self.device)
+                        param.grad = torch.from_numpy(grad).float()
                     else:
-                        param.grad += torch.from_numpy(grad).float().to(self.device)
+                        param.grad += torch.from_numpy(grad).float()
                 else:
                     print(f"Warning: Parameter {name} not found in PyTorch model.")
             self.optimizer.step() # Perform optimizer step
@@ -212,6 +216,7 @@ class ModelManager:
             raise RuntimeError(f"Sender ID {model_info_proto.nodeUuid} does not match expected source ID {sender_identity}. Ignoring data.")
         serialised_state_buffer = model_info_proto.model_state_dict
         if self.framework.lower() == "pytorch":
+            import torch
             buffer = io.BytesIO(serialised_state_buffer)
             received_state_dict = torch.load(buffer)
             self.set_model_paramaters(received_state_dict)

@@ -1,6 +1,7 @@
 import threading
 from datamanager import DataManager
 from modelmanager import ModelManager
+from gradientmanager import GradientManager
 from requests import get
 from routingtable import RoutingTable
 import time
@@ -36,10 +37,9 @@ class CommunicationManager:
         self.data_router_socket = self.context.socket(zmq.ROUTER)
         self.pub_socket = self.context.socket(zmq.PUB)
         self.model_manager:ModelManager = None
+        self.gradient_manager:GradientManager = None
         self.hello_msg_recv = list()
-        self.init_weights = threading.Event()
         self.expected_batch_ids = list()
-        self.wait_for_data = threading.Event()
 
     def request_model_weights(self):
         """
@@ -89,6 +89,7 @@ class CommunicationManager:
             dtype = array.dtype.name,
         )
 
+
     def send_data_to_node(self, target_node_id: str, batches: List[List[Any]]) -> None:
         """
         Sends all batches for a target node, one by one.
@@ -101,22 +102,7 @@ class CommunicationManager:
             print(f"Target node {target_node_id} not found in routing table.")
             return
 
-        dealer_socket = self.data_dealer_sockets.get(target_node_id)
-        if not dealer_socket:
-            target_ip = target_info["IP"]
-            target_port = target_info["Data Port"]
-            try:
-                dealer_socket = self.context.socket(zmq.DEALER)
-                dealer_socket.setsockopt_string(zmq.IDENTITY, self.id)
-                dealer_socket.connect(f'tcp://{target_ip}:{target_port}')
-                self.data_dealer_sockets[target_node_id] = dealer_socket
-            except zmq.error.ZMQError as e:
-                print(f"CM {self.id}: ZMQ Error connecting DEALER to {target_node_id}: {e}")
-                return
-
-        # Iterate over each batch and send it
         for batch in batches:
-            # Convert each item in the current batch to a NumPy array
             numpy_batch = []
             for item in batch:
                 if not isinstance(item, np.ndarray):
@@ -132,26 +118,39 @@ class CommunicationManager:
                 else:
                     numpy_batch.append(item)
             
-            # Serialize all numpy arrays from this single batch
             tensor_infos = [self._serialise_numpy_array(n) for n in numpy_batch]
 
             data_proto = Data(
                 nodeUuid=self.id,
                 timestamp=datetime.datetime.now().isoformat(),
                 data_type=Data.DATA_CHUNK,
-                tensors=tensor_infos # Correct protobuf field name
+                tensors=tensor_infos
             )
-            
-            try:
-                dealer_socket.send(data_proto.SerializeToString())
-                # print(f"{self.id} sent a batch to {target_node_id}.")
-            except zmq.error.Again:
-                print(f"{self.id} failed to send data to {target_node_id}: socket not ready.")
-            except zmq.error.ZMQError as e:
-                print(f"{self.id} ZMQ Error sending data to {target_node_id}: {e}")
-                if target_node_id in self.data_dealer_sockets:
-                    self.data_dealer_sockets.pop(target_node_id).close()
         
+            self.send_over_dealer(target_node_id,target_info,data_proto)
+
+    def send_over_dealer(self, target_node_id, target_info, proto_message):
+        dealer_socket = self.data_dealer_sockets.get(target_node_id)
+        if not dealer_socket:
+            target_ip = target_info["IP"]
+            target_port = target_info["Data Port"]
+            try:
+                dealer_socket = self.context.socket(zmq.DEALER)
+                dealer_socket.setsockopt_string(zmq.IDENTITY, self.id)
+                dealer_socket.connect(f'tcp://{target_ip}:{target_port}')
+                self.data_dealer_sockets[target_node_id] = dealer_socket
+            except zmq.error.ZMQError as e:
+                print(f"CM {self.id}: ZMQ Error connecting DEALER to {target_node_id}: {e}")
+                return
+        try:
+            dealer_socket.send(proto_message.SerializeToString())
+        except zmq.error.Again:
+            print(f"{self.id} failed to send data to {target_node_id}: socket not ready.")
+        except zmq.error.ZMQError as e:
+            print(f"{self.id} ZMQ Error sending data to {target_node_id}: {e}")
+            if target_node_id in self.data_dealer_sockets:
+                self.data_dealer_sockets.pop(target_node_id).close()
+    
     def sync_initial_weights(self,sender_identity:str):
         """
         Synchronizes all the model weights across the nodes in the routing table.
@@ -228,10 +227,12 @@ class CommunicationManager:
                         # print(f"No. of received batches: {len(self.data_manager.local_partition)}")
                         if len(self.data_manager.local_partition) == len(self.expected_batch_ids):
                             print(f"CM {self.id}: Received all expected batches: {len(self.data_manager.local_partition)}")
-                            self.wait_for_data.set()
+                            self.data_manager.wait_for_data.set()
                     elif received_data_proto.data_type == Data.MODEL_STATE:
                         model = self.model_manager.process_weights_from_node(sender_identity, received_data_proto)
-                        self.init_weights.set()
+                        self.model_manager.init_weights.set()
+                    elif received_data_proto.data_type == Data.GRADIENT:
+                        self.gradient_manager.process_gradient_from_node(sender_identity=sender_identity,data_proto=received_data_proto)
                         
                 except zmq.error.ZMQError as e:
                     if e.errno == zmq.EAGAIN: # No message yet
@@ -281,7 +282,7 @@ class CommunicationManager:
                         tensors=tensor_infos
                     )
                     self.data_manager.process_data_from_node(self.id, data_proto)
-                self.wait_for_data.set()
+                self.data_manager.wait_for_data.set()
         return self.data_manager.local_partition
     
     def _handle_manifest_message(self, manifest:bytes) -> None:

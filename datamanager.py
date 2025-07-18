@@ -7,6 +7,7 @@ from data_sharing_pb2 import Data, TensorInfo, DataManifest, BatchList
 import pickle
 from torch.utils.data import DataLoader
 import datetime
+import threading
 
 class DataManager:
     """
@@ -16,6 +17,7 @@ class DataManager:
         self.nodes = nodes
         self.hr = HashRing(nodes=nodes,hash_fn=hash_fn)
         self.local_partition = list()
+        self.wait_for_data = threading.Event()
 
     def __repr__(self):
         return f"DataManager(nodes={self.nodes})"

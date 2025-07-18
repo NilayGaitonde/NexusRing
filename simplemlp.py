@@ -120,6 +120,47 @@ class HandwritingRecogniser(nn.Module):
         logits = self.classification(out)
         return logits
     
+
+class SimpleCNN(nn.Module):
+    """
+    A simpler CNN for 28x28 grayscale images (e.g., MNIST, your symbols dataset).
+    Input Shape: (Batch_Size, 1, 28, 28)
+    Output classes: num_classes
+    """
+    def __init__(self, num_classes: int):
+        super().__init__()
+        self.features = nn.Sequential(
+            # First Convolutional Layer
+            nn.Conv2d(in_channels=1, out_channels=16, kernel_size=5, stride=1, padding=2),
+            nn.ReLU(),
+            nn.MaxPool2d(kernel_size=2, stride=2), # Output: (16, 14, 14)
+
+            # Second Convolutional Layer
+            nn.Conv2d(in_channels=16, out_channels=32, kernel_size=5, stride=1, padding=2),
+            nn.ReLU(),
+            nn.MaxPool2d(kernel_size=2, stride=2) # Output: (32, 7, 7)
+        )
+
+        # Calculate the input features for the fully connected layer
+        # If input is 28x28, after two MaxPool2d(kernel_size=2, stride=2)
+        # the spatial dimensions become 28/2 = 14, then 14/2 = 7.
+        # So, the input to the linear layer is num_channels_last_conv * 7 * 7
+        self.classifier = nn.Sequential(
+            nn.Flatten(), # Flattens (Batch_Size, 32, 7, 7) to (Batch_Size, 32 * 7 * 7) = (Batch_Size, 1568)
+            nn.Linear(in_features=32 * 7 * 7, out_features=128),
+            nn.ReLU(),
+            nn.Linear(in_features=128, out_features=num_classes)
+            # No Softmax here if using nn.CrossEntropyLoss, as it includes Softmax internally for numerical stability.
+            # If you need probabilities explicitly for some reason (e.g., specific metrics calculation),
+            # you can add Softmax(dim=1) to the output of your forward pass, but not within the nn.Sequential here
+            # if CrossEntropyLoss is used as your loss_fn.
+        )
+
+    def forward(self, X):
+        X = self.features(X)
+        logits = self.classifier(X)
+        return logits
+    
 def accuracy(true_y, pred_y):
     return (true_y == pred_y).float().mean()
 def train_epoch(model, device, loss_fn,optimizer, X,y):

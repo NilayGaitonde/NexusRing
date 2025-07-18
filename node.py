@@ -33,8 +33,10 @@ from communicationmanager import CommunicationManager
 from modelmanager import ModelManager
 from typing import Any, Union, List, Dict, Literal
 import numpy as np
+from gradientmanager import GradientManager
+from data_sharing_pb2 import Data, TensorInfo, GradientMetadata
 import time
-import torch
+import datetime
 
 _FRAMEWORKS = Literal["pytorch","tensorflow","mlx","jax"]
 class Node:
@@ -63,6 +65,9 @@ class Node:
         )
         self.model_manager = None
         self.is_main_node = isMainNode
+        self.gradient_manager = GradientManager()
+        self.framework = "pytorch"
+
     def add_data(self,data:Union[np.ndarray, List[Dict], List[Any]]):
         """
         Adds data to the node's data manager and redistributes it across nodes.
@@ -84,6 +89,7 @@ class Node:
             self.communication_manager.close_all_sockets()
 
     def _compare_state_dicts(self, sd1, sd2, rtol=1e-05, atol=1e-08):
+        import torch
         if len(sd1) != len(sd2):
             print(f"State dicts have different number of keys: {len(sd1)} vs {len(sd2)}")
             return False
@@ -114,7 +120,7 @@ class Node:
         print("All parameters are synchronized (within tolerance).")
         return True
 
-    def add_model(self,model:Any,framework: _FRAMEWORKS,model_weights:Any,optimizer:Any=None,criterion:Any=None) -> Any:
+    def add_model(self,model:Any,framework: _FRAMEWORKS,model_weights:Any,optimizer:Any=None,criterion:Any=None,force_device:str=None) -> Any:
         """
         Adds a model to the node's model manager. It is also a wrapper function for the ModelManager.load_model() function
         Args:
@@ -124,6 +130,7 @@ class Node:
             optimizer (Any, optional): The optimizer to be used with the model. Defaults to None.
             criterion (Any, optional): The loss function to be used with the model. Defaults to None.
         """
+        self.framework = framework
         self.model_manager = ModelManager(
             framework=framework,
             model=model,
@@ -131,22 +138,53 @@ class Node:
             optimizer=optimizer,
             criterion=criterion
         )
-        self.communication_manager.init_weights.clear()
+        self.model_manager.init_weights.clear()
         self.communication_manager.model_manager = self.model_manager
         self.model_manager.load_model(model_path=model,model_weights=model_weights)
         if self.is_main_node.lower() == "false":
             self.communication_manager.request_model_weights()
-            self.communication_manager.init_weights.wait()
-        return self.model_manager.model        
+            self.model_manager.init_weights.wait()
+        return self.model_manager.model  
+
+    def share_gradients(self,model):
+        print("Sharing gradients")
+        self.communication_manager.gradient_manager = self.gradient_manager
+        self.gradient_manager.gradient_sharing.clear()
+        self.gradient_manager.get_gradients(model,self.framework)
+        nodes = list()
+        with self.communication_manager.routing_table.lock:
+            nodes.extend(sorted([node for node in self.communication_manager.routing_table.table.keys()]))
+        chunked_gradients = self.gradient_manager.split_gradients(nodes,self.framework)
+        current_index = 0
+        for node_id, chunk in chunked_gradients.items():
+            print(current_index, current_index+len(chunk),len(chunk))
+            gradient_metadata = GradientMetadata(
+                start_index = current_index,
+                end_index = current_index+len(chunk)+1,
+                chunk_size = len(chunk)+1
+            )
+            current_index += len(chunk)+1
+            data_proto = Data(
+                nodeUuid = self.id,
+                timestamp=datetime.datetime.now().isoformat(),
+                data_type=Data.GRADIENT,
+                tensors=[self.communication_manager._serialise_numpy_array(chunk)],
+                gradient_metadata = gradient_metadata
+            )
+            target_info = self.communication_manager.routing_table.table.get(node_id)
+            self.communication_manager.send_over_dealer(node_id,target_info, data_proto)
+        self.gradient_manager.gradient_sharing.set()
+        self.gradient_manager.gradient_sharing.wait()
 
     def get_data(self):
-        self.communication_manager.wait_for_data.wait()
+        self.communication_manager.data_manager.wait_for_data.wait()
         print("Received all the data properly")
         framework = self.communication_manager.model_manager.framework if self.communication_manager.model_manager.framework is not None else None
         print(f"Total batches received: {len(self.communication_manager.data_manager.local_partition)}")
         # print(len(self.communication_manager.data_manager.local_partition[0]), "batches received")
         if framework is not None:
             if str(framework).lower() == "pytorch":
+                import torch
                 class BatchedNumpyDataset(torch.utils.data.Dataset):
                     def __init__(self, batches: list[np.ndarray]):
                         self.batches = batches
@@ -162,8 +200,8 @@ class Node:
                 dataset = BatchedNumpyDataset(self.communication_manager.data_manager.local_partition)
                 return torch.utils.data.DataLoader(dataset,batch_size=1,shuffle=True)
             else:
+                import tensorflow as tf
                 for i, data in enumerate(self.communication_manager.data_manager.local_partition):
-                    import tensorflow as tf
                     self.communication_manager.data_manager.local_partition[i] = tf.convert_to_tensor(data)
         else:
             return self.communication_manager.data_manager.local_partition
