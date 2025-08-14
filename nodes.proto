@@ -17,6 +17,18 @@ message NodeID{
     int64 dataPort = 5;
     string nodeIP = 6;
     int64 heartbeatPort = 7;
+
+    bool participating = 8;
+    int32 all_reduce_step = 9;
+    enum AllReducePhase {
+        IDLE = 0;
+        REDUCE_SCATTER = 1;
+        ALL_GATHER = 2;
+        COMPLETED = 3;
+        ERROR = 4;
+    }
+    AllReducePhase all_reduce_phase = 10;
+    bool ready_for_barrier = 11;
 }
 
 message NodeIDs{

@@ -37,7 +37,8 @@ class CommunicationManager:
         self.data_router_socket = self.context.socket(zmq.ROUTER)
         self.pub_socket = self.context.socket(zmq.PUB)
         self.model_manager:ModelManager = None
-        self.gradient_manager:GradientManager = None
+        self.gradient_manager = GradientManager()
+        self.taking_part = False
         self.hello_msg_recv = list()
         self.expected_batch_ids = list()
 
@@ -229,6 +230,8 @@ class CommunicationManager:
                             print(f"CM {self.id}: Received all expected batches: {len(self.data_manager.local_partition)}")
                             self.data_manager.wait_for_data.set()
                     elif received_data_proto.data_type == Data.MODEL_STATE:
+                        self.routing_table.table[self.id]["All Reduce Phase"] = self.gradient_manager.all_reduce_phase_mapping["REDUCE_SCATTER"]
+                        self.routing_table.table[self.id]["Ready for barrier"] = False
                         model = self.model_manager.process_weights_from_node(sender_identity, received_data_proto)
                         self.model_manager.init_weights.set()
                     elif received_data_proto.data_type == Data.GRADIENT:
@@ -284,6 +287,8 @@ class CommunicationManager:
                     self.data_manager.process_data_from_node(self.id, data_proto)
                 self.data_manager.wait_for_data.set()
         return self.data_manager.local_partition
+
+            # self.gradient_manager.distributed_barrier.notify_all()
     
     def _handle_manifest_message(self, manifest:bytes) -> None:
         """Deserializes and stores the manifest."""
@@ -293,7 +298,13 @@ class CommunicationManager:
         if self.id in self.current_manifest.partitions:
             expected_list = self.current_manifest.partitions[self.id].batch_ids
             self.expected_batch_ids = set(expected_list)
-            print(f"Received manifest. Expecting {len(self.expected_batch_ids)} batches.")
+            print(f"Received manifest. Expecting {len(self.expected_batch_ids)} batches of data.")
+            if len(self.expected_batch_ids) == 0:
+                self.routing_table.table[self.id]["Taking part"] = False
+            else:
+                print(f"Node {self.id[:8]} is taking part in the data sharing with {len(self.expected_batch_ids)} batches.")
+                self.taking_part = True
+                self.routing_table.table[self.id]["Taking part"] = True
         else:
             print("Received manifest but no batches are assigned to this node.")
     def _heartbeat_thread_broadcast(self):
@@ -315,6 +326,10 @@ class CommunicationManager:
                     self.nodeid_send.gossipPort = self.router_thread_port
                     self.nodeid_send.nodeIP = self.ip
                     self.nodeid_send.dataPort = self.data_port
+                    self.nodeid_send.all_reduce_step = self.gradient_manager.step_complete
+                    self.nodeid_send.all_reduce_phase = self.gradient_manager.all_reduce_phase
+                    self.nodeid_send.ready_for_barrier = self.gradient_manager.ready_for_barrier
+                    self.nodeid_send.participating = self.taking_part
                     self.pub_socket.send_multipart([b"HEARTBEAT",self.nodeid_send.SerializeToString()])
                     with self.routing_table.lock:
                         # print("Sending out a heartbeat signal")
@@ -370,7 +385,20 @@ class CommunicationManager:
                     nodeIP = self.nodeid_send.nodeIP
                     subscriber_thread_port = self.nodeid_send.heartbeatPort
                     data_port = self.nodeid_send.dataPort
-                    self.routing_table.add_route(node_id=nodeUuid,timestamp=timestep,seqn_number=seqnNumber,request_port=request_thread_port,heartbeat_port=subscriber_thread_port,ip=nodeIP,src="Scan",data_port=data_port)
+                    self.routing_table.add_route(
+                        node_id=nodeUuid,
+                        timestamp=timestep,
+                        seqn_number=seqnNumber,
+                        request_port=request_thread_port,
+                        heartbeat_port=subscriber_thread_port,
+                        ip=nodeIP,
+                        src="Scan",
+                        data_port=data_port,
+                        all_reduce_step=self.nodeid_send.all_reduce_step,
+                        all_reduce_phase=self.nodeid_send.all_reduce_phase,
+                        ready_for_barrier=self.nodeid_send.ready_for_barrier,
+                        taking_part=self.nodeid_send.participating
+                    )
                     self.data_manager._add_node(nodeUuid)
                 elif topic.decode() == "MANIFEST":
                     print("MANIFEST RECEIVEDDDD")
@@ -407,8 +435,24 @@ class CommunicationManager:
                 for node in nodes.nodeIds:
                     # print(f"got Node ID: {node.nodeUuid}")
                     # self.routing_table.add_route(node.nodeUuid,node.timestep,node.seqnNumber,node.gossipPort,node.heartbeatPort,node.nodeIP,"Router")
-                    self.routing_table.add_route(node_id=node.nodeUuid, timestamp=node.timestep, seqn_number=node.seqnNumber, request_port=node.gossipPort, heartbeat_port= node.heartbeatPort, ip=node.nodeIP, data_port=node.dataPort, src="Router")
+                    self.routing_table.add_route(
+                        node_id=node.nodeUuid, 
+                        timestamp=node.timestep, 
+                        seqn_number=node.seqnNumber, 
+                        request_port=node.gossipPort, 
+                        heartbeat_port= node.heartbeatPort, 
+                        ip=node.nodeIP, 
+                        data_port=node.dataPort, 
+                        src="Router", 
+                        all_reduce_step=node.all_reduce_step, 
+                        all_reduce_phase= node.all_reduce_phase, 
+                        ready_for_barrier=node.ready_for_barrier,
+                        taking_part=node.participating
+                    )
+
                     self.data_manager._add_node(node.nodeUuid)
+                    with self.gradient_manager.distributed_barrier:
+                        self.gradient_manager.distributed_barrier.notify_all()
                 # print(f"We have {len(self.routing_table.table)} values in the routing table")
                 # print(self.routing_table)
             print("Shutting down router thread..")
@@ -464,13 +508,17 @@ class CommunicationManager:
                 node_proto.gossipPort = info["Gossip Port"]
                 node_proto.nodeIP = info["IP"]
                 node_proto.dataPort = info["Data Port"]
+                node_proto.all_reduce_step = self.gradient_manager.step_complete
+                node_proto.all_reduce_phase = self.gradient_manager.all_reduce_phase
+                node_proto.ready_for_barrier = self.gradient_manager.ready_for_barrier
+                node_proto.participating = self.taking_part
                 nodes_to_send_proto.nodeIds.append(node_proto)
+                # print("sending this over the gossip message for ", node_id ,self.gradient_manager.step_complete, self.gradient_manager.all_reduce_phase, self.gradient_manager.ready_for_barrier)
             live_peers = [
                 peer_id for peer_id, info in self.routing_table.table.items()
                 if peer_id != self.id and info["Seqn Number"] % 2 == 0
             ]
         if not nodes_to_send_proto.nodeIds:
-        
             return
         serialized_nodes_to_send = nodes_to_send_proto.SerializeToString()
         for target_node_id in live_peers:
@@ -504,7 +552,7 @@ class CommunicationManager:
                 del self.gossip_dealer_sockets[target_node_id]
             except Exception as e:
                 print(f"Node {self.id[:8]} Unexpected error sending gossip to {target_node_id[:8]}: {e}")
-    
+
     def close_all_sockets(self):
         print(f"Node {self.id[:8]} closing all data DEALER sockets...")
         for target_node_id, socket in self.data_dealer_sockets.items():

@@ -33,6 +33,7 @@ class DataManager:
         batches_to_distribute = []
         distributed_batches = {node_id: [] for node_id in self.nodes}
         total_batches = 0
+        nodes_taking_part = list()
         partitions_for_manifest: Dict[str, BatchList] = {node_id: BatchList() for node_id in self.nodes}
 
         for batch_components in data_iterator:
@@ -74,6 +75,10 @@ class DataManager:
         )
         for node_id, batch_list in partitions_for_manifest.items():
             manifest.partitions[node_id].CopyFrom(batch_list)
+            print(f"Node {node_id} has {len(batch_list.batch_ids)} batches.")
+            if len(batch_list.batch_ids) > 0:
+                nodes_taking_part.append(node_id)
+        manifest.nodes_taking_part.extend(nodes_taking_part)
         return manifest, distributed_batches
     
     def deserialize_numpy_array(self,tensor_info: TensorInfo) -> np.ndarray:

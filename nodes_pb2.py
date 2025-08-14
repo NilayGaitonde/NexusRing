@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0bnodes.proto\"\x8d\x01\n\x06NodeID\x12\x10\n\x08nodeUuid\x18\x01 \x01(\t\x12\x10\n\x08timestep\x18\x02 \x01(\x02\x12\x12\n\nseqnNumber\x18\x03 \x01(\x03\x12\x12\n\ngossipPort\x18\x04 \x01(\x03\x12\x10\n\x08\x64\x61taPort\x18\x05 \x01(\x03\x12\x0e\n\x06nodeIP\x18\x06 \x01(\t\x12\x15\n\rheartbeatPort\x18\x07 \x01(\x03\"#\n\x07NodeIDs\x12\x18\n\x07nodeIds\x18\x01 \x03(\x0b\x32\x07.NodeIDb\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x0bnodes.proto\"\xe4\x02\n\x06NodeID\x12\x10\n\x08nodeUuid\x18\x01 \x01(\t\x12\x10\n\x08timestep\x18\x02 \x01(\x02\x12\x12\n\nseqnNumber\x18\x03 \x01(\x03\x12\x12\n\ngossipPort\x18\x04 \x01(\x03\x12\x10\n\x08\x64\x61taPort\x18\x05 \x01(\x03\x12\x0e\n\x06nodeIP\x18\x06 \x01(\t\x12\x15\n\rheartbeatPort\x18\x07 \x01(\x03\x12\x15\n\rparticipating\x18\x08 \x01(\x08\x12\x17\n\x0f\x61ll_reduce_step\x18\t \x01(\x05\x12\x30\n\x10\x61ll_reduce_phase\x18\n \x01(\x0e\x32\x16.NodeID.AllReducePhase\x12\x19\n\x11ready_for_barrier\x18\x0b \x01(\x08\"X\n\x0e\x41llReducePhase\x12\x08\n\x04IDLE\x10\x00\x12\x12\n\x0eREDUCE_SCATTER\x10\x01\x12\x0e\n\nALL_GATHER\x10\x02\x12\r\n\tCOMPLETED\x10\x03\x12\t\n\x05\x45RROR\x10\x04\"#\n\x07NodeIDs\x12\x18\n\x07nodeIds\x18\x01 \x03(\x0b\x32\x07.NodeIDb\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -32,7 +32,9 @@ _builder.BuildTopDescriptorsAndMessages(DESCRIPTOR, 'nodes_pb2', _globals)
 if not _descriptor._USE_C_DESCRIPTORS:
   DESCRIPTOR._loaded_options = None
   _globals['_NODEID']._serialized_start=16
-  _globals['_NODEID']._serialized_end=157
-  _globals['_NODEIDS']._serialized_start=159
-  _globals['_NODEIDS']._serialized_end=194
+  _globals['_NODEID']._serialized_end=372
+  _globals['_NODEID_ALLREDUCEPHASE']._serialized_start=284
+  _globals['_NODEID_ALLREDUCEPHASE']._serialized_end=372
+  _globals['_NODEIDS']._serialized_start=374
+  _globals['_NODEIDS']._serialized_end=409
 # @@protoc_insertion_point(module_scope)

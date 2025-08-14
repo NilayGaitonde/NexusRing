@@ -54,6 +54,20 @@ numsym_compose = v2.Compose([
     v2.ToTensor(),
 ])
 
+
+"""
+Stuff that is actually a safety thing
+"""
+# always delete any files that are of the form NodeX.pth
+import os
+try:
+    for file in os.listdir("."):
+        if file.startswith("Node") and file.endswith(".pth"):
+            os.remove(file)
+            print(f"Removed {file} to prevent conflicts.")
+except FileNotFoundError:
+    print("")
+
 # node initialisation
 node = Node(heartbeat_thread_port=int(sys.argv[1]),router_thread_port=int(sys.argv[2]),data_thread_port=int(sys.argv[3]),introductionNodeIPAddress=sys.argv[4],nodeID=sys.argv[6],isMainNode=sys.argv[5])
 node.begin()
@@ -90,4 +104,4 @@ loss_fn = nn.CrossEntropyLoss()
 optimizer = torch.optim.Adam(model.parameters(),lr=lr)
 print(node.model_manager.device)
 training_loop(test_loader,n_epochs,model,node.model_manager.device,loss_fn,optimizer)
-# time.sleep(200)
+time.sleep(200)

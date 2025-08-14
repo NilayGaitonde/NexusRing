@@ -24,7 +24,7 @@ _sym_db = _symbol_database.Default()
 
 
 
-DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x12\x64\x61ta_sharing.proto\"8\n\nTensorInfo\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\x0c\x12\r\n\x05shape\x18\x02 \x03(\x03\x12\r\n\x05\x64type\x18\x03 \x01(\t\"\x1e\n\tBatchList\x12\x11\n\tbatch_ids\x18\x01 \x03(\t\"\xd7\x01\n\x0c\x44\x61taManifest\x12\x13\n\x0bmanifest_id\x18\x01 \x01(\t\x12\x16\n\x0esource_node_id\x18\x02 \x01(\t\x12\x11\n\ttimestamp\x18\x03 \x01(\t\x12\x31\n\npartitions\x18\x04 \x03(\x0b\x32\x1d.DataManifest.PartitionsEntry\x12\x15\n\rtotal_batches\x18\x05 \x01(\x05\x1a=\n\x0fPartitionsEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\x19\n\x05value\x18\x02 \x01(\x0b\x32\n.BatchList:\x02\x38\x01\"^\n\x10GradientMetadata\x12\x13\n\x0bstart_index\x18\x01 \x01(\x05\x12\x11\n\tend_index\x18\x02 \x01(\x05\x12\x12\n\nchunk_size\x18\x03 \x01(\x05\x12\x0e\n\x06weight\x18\x04 \x01(\x05\"\x99\x02\n\x04\x44\x61ta\x12\x10\n\x08nodeUuid\x18\x01 \x01(\t\x12\x1c\n\x07tensors\x18\x02 \x03(\x0b\x32\x0b.TensorInfo\x12\x1d\n\tdata_type\x18\x03 \x01(\x0e\x32\n.Data.type\x12\x11\n\ttimestamp\x18\x04 \x01(\t\x12\x15\n\rdata_batch_id\x18\x05 \x01(\t\x12\x18\n\x10model_state_dict\x18\x06 \x01(\x0c\x12,\n\x11gradient_metadata\x18\x07 \x01(\x0b\x32\x11.GradientMetadata\"P\n\x04type\x12\x0b\n\x07UNKNOWN\x10\x00\x12\x0e\n\nDATA_CHUNK\x10\x01\x12\x0f\n\x0bMODEL_STATE\x10\x02\x12\x0c\n\x08GRADIENT\x10\x03\x12\x0c\n\x08MANIFEST\x10\x04\x62\x06proto3')
+DESCRIPTOR = _descriptor_pool.Default().AddSerializedFile(b'\n\x12\x64\x61ta_sharing.proto\"8\n\nTensorInfo\x12\x0c\n\x04\x64\x61ta\x18\x01 \x01(\x0c\x12\r\n\x05shape\x18\x02 \x03(\x03\x12\r\n\x05\x64type\x18\x03 \x01(\t\"\x1e\n\tBatchList\x12\x11\n\tbatch_ids\x18\x01 \x03(\t\"\xf2\x01\n\x0c\x44\x61taManifest\x12\x13\n\x0bmanifest_id\x18\x01 \x01(\t\x12\x16\n\x0esource_node_id\x18\x02 \x01(\t\x12\x11\n\ttimestamp\x18\x03 \x01(\t\x12\x31\n\npartitions\x18\x04 \x03(\x0b\x32\x1d.DataManifest.PartitionsEntry\x12\x15\n\rtotal_batches\x18\x05 \x01(\x05\x12\x19\n\x11nodes_taking_part\x18\x06 \x03(\t\x1a=\n\x0fPartitionsEntry\x12\x0b\n\x03key\x18\x01 \x01(\t\x12\x19\n\x05value\x18\x02 \x01(\x0b\x32\n.BatchList:\x02\x38\x01\"`\n\x10GradientMetadata\x12\x13\n\x0b\x63hunk_index\x18\x01 \x01(\x05\x12\x12\n\nchunk_size\x18\x02 \x01(\x05\x12\x0e\n\x06weight\x18\x03 \x01(\x05\x12\x13\n\x0bnodes_count\x18\x04 \x01(\x05\"\x99\x02\n\x04\x44\x61ta\x12\x10\n\x08nodeUuid\x18\x01 \x01(\t\x12\x1c\n\x07tensors\x18\x02 \x03(\x0b\x32\x0b.TensorInfo\x12\x1d\n\tdata_type\x18\x03 \x01(\x0e\x32\n.Data.type\x12\x11\n\ttimestamp\x18\x04 \x01(\t\x12\x15\n\rdata_batch_id\x18\x05 \x01(\t\x12\x18\n\x10model_state_dict\x18\x06 \x01(\x0c\x12,\n\x11gradient_metadata\x18\x07 \x01(\x0b\x32\x11.GradientMetadata\"P\n\x04type\x12\x0b\n\x07UNKNOWN\x10\x00\x12\x0e\n\nDATA_CHUNK\x10\x01\x12\x0f\n\x0bMODEL_STATE\x10\x02\x12\x0c\n\x08GRADIENT\x10\x03\x12\x0c\n\x08MANIFEST\x10\x04\x62\x06proto3')
 
 _globals = globals()
 _builder.BuildMessageAndEnumDescriptors(DESCRIPTOR, _globals)
@@ -38,13 +38,13 @@ if not _descriptor._USE_C_DESCRIPTORS:
   _globals['_BATCHLIST']._serialized_start=80
   _globals['_BATCHLIST']._serialized_end=110
   _globals['_DATAMANIFEST']._serialized_start=113
-  _globals['_DATAMANIFEST']._serialized_end=328
-  _globals['_DATAMANIFEST_PARTITIONSENTRY']._serialized_start=267
-  _globals['_DATAMANIFEST_PARTITIONSENTRY']._serialized_end=328
-  _globals['_GRADIENTMETADATA']._serialized_start=330
-  _globals['_GRADIENTMETADATA']._serialized_end=424
-  _globals['_DATA']._serialized_start=427
-  _globals['_DATA']._serialized_end=708
-  _globals['_DATA_TYPE']._serialized_start=628
-  _globals['_DATA_TYPE']._serialized_end=708
+  _globals['_DATAMANIFEST']._serialized_end=355
+  _globals['_DATAMANIFEST_PARTITIONSENTRY']._serialized_start=294
+  _globals['_DATAMANIFEST_PARTITIONSENTRY']._serialized_end=355
+  _globals['_GRADIENTMETADATA']._serialized_start=357
+  _globals['_GRADIENTMETADATA']._serialized_end=453
+  _globals['_DATA']._serialized_start=456
+  _globals['_DATA']._serialized_end=737
+  _globals['_DATA_TYPE']._serialized_start=657
+  _globals['_DATA_TYPE']._serialized_end=737
 # @@protoc_insertion_point(module_scope)

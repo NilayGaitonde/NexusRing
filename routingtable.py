@@ -29,10 +29,10 @@ class RoutingTable:
         self.my_uuid = own_uuid
         self.timestamp_creation = time.time()
         self.table = dict()
-        self.table = {self.my_uuid:{"Timestamp":self.timestamp_creation,"Seqn Number":0000,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip}}
+        self.table = {self.my_uuid:{"Timestamp":self.timestamp_creation,"Seqn Number":0000,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip,"All Reduce Step":-1,"All Reduce Phase":0,"Ready for barrier":False,"Taking part": False}}
         self.lock = threading.Lock()
     
-    def add_route(self,node_id:str, timestamp:float, seqn_number:int, request_port: int, heartbeat_port:int, data_port:int, ip:str,src:str="") -> None:
+    def add_route(self,node_id:str, timestamp:float, seqn_number:int, request_port: int, heartbeat_port:int, data_port:int, ip:str, all_reduce_step:int, all_reduce_phase:int, ready_for_barrier:bool, taking_part:bool=False, src:str="") -> None:
         """
         Adds a new node entry or updates an existing one in the routing table based on sequence numbers.
         A route is added/updated only if the received sequence number is higher than the current one for that node.
@@ -48,7 +48,7 @@ class RoutingTable:
             ip (str): The IP address of the node.
             src (str): An optional string indicating the source of the update (for debugging).
         """
-
+        # print(f"Adding {all_reduce_phase} {all_reduce_step} {ready_for_barrier}")
         with self.lock:
             if seqn_number % 2 == 1 and node_id != self.my_uuid:
                 # closed connection
@@ -58,9 +58,9 @@ class RoutingTable:
                     # print(f"{node_id}|{seqn_number} {self.table[self.my_uuid]['Seqn Number']} and {timestamp} {self.table[self.my_uuid]['Timestamp']}") if src == "Router" else print("")
                     if seqn_number > self.table[node_id]["Seqn Number"]:
                         # print(f"Updating {node_id}: new {seqn_number} and {timestamp} from {src}")
-                        self.table[node_id]={"Timestamp":timestamp,"Seqn Number":seqn_number,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip}
+                        self.table[node_id]={"Timestamp":timestamp,"Seqn Number":seqn_number,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip,"All Reduce Step":all_reduce_step,"All Reduce Phase":all_reduce_phase, "Ready for barrier":ready_for_barrier,"Taking part": taking_part}
                 else:
-                    self.table[node_id]={"Timestamp":timestamp,"Seqn Number":seqn_number,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip}
+                    self.table[node_id]={"Timestamp":timestamp,"Seqn Number":seqn_number,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip,"All Reduce Step":all_reduce_step,"All Reduce Phase":all_reduce_phase, "Ready for barrier":ready_for_barrier,"Taking part": taking_part}
 
         # Remove the nodes that haven't been updated for a while
         # self.cleanup()
@@ -88,6 +88,6 @@ class RoutingTable:
     def __repr__(self) -> str:
         output = f"Routing table for {self.my_uuid}\n=========================\n"
         for node in self.table.keys():
-            output += f"{node}: Timestamp={self.table[node]['Timestamp']}| Seqn Number={self.table[node]['Seqn Number']}| Gossip Port={self.table[node]['Gossip Port']}| Heartbeat Port={self.table[node]['Heartbeat Port']}| Data Port={self.table[node]['Data Port']}| IP={self.table[node]['IP']}\n"
+            output += f"{node}: Timestamp={self.table[node]['Timestamp']}| Seqn Number={self.table[node]['Seqn Number']}| Gossip Port={self.table[node]['Gossip Port']}| Heartbeat Port={self.table[node]['Heartbeat Port']}| Data Port={self.table[node]['Data Port']}| IP={self.table[node]['IP']} | All Reduce Step={self.table[node]['All Reduce Step']} | Taking part={self.table[node]['Taking part']}\n"
         output += f"=========================\n"
         return output

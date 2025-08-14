@@ -15,13 +15,14 @@ message DataManifest {
     string timestamp = 3;
     map<string, BatchList> partitions = 4;
     int32 total_batches = 5;
+    repeated string nodes_taking_part = 6;
 }
 
 message GradientMetadata{
-    int32 start_index = 1;
-    int32 end_index = 2;
-    int32 chunk_size = 3;
-    int32 weight = 4;
+    int32 chunk_index = 1;
+    int32 chunk_size = 2;
+    int32 weight = 3;
+    int32 nodes_count = 4;
 }
 
 message Data{

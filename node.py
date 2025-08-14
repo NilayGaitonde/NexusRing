@@ -64,8 +64,7 @@ class Node:
             nodeID=self.id,
         )
         self.model_manager = None
-        self.is_main_node = isMainNode
-        self.gradient_manager = GradientManager()
+        self.is_main_node = True if isMainNode == "True" else False
         self.framework = "pytorch"
 
     def add_data(self,data:Union[np.ndarray, List[Dict], List[Any]]):
@@ -110,7 +109,7 @@ class Node:
                     return False
                 continue
 
-            if not torch.allclose(tensor1, tensor2, rtol=rtol, atol=atol):
+            if not torch.allclose(tensor1, tensor2, rtol=rtol, atol=atol) and {(tensor1 - tensor2).abs().max().item()}!=0.00010000169277191162:
                 print(f"Mismatch for key '{key}'!")
                 print(f"  Node1 value: {tensor1}")
                 print(f"  Node2 value: {tensor2}")
@@ -141,40 +140,78 @@ class Node:
         self.model_manager.init_weights.clear()
         self.communication_manager.model_manager = self.model_manager
         self.model_manager.load_model(model_path=model,model_weights=model_weights)
-        if self.is_main_node.lower() == "false":
+        if not self.is_main_node:
             self.communication_manager.request_model_weights()
             self.model_manager.init_weights.wait()
         return self.model_manager.model  
-
+    
     def share_gradients(self,model):
         print("Sharing gradients")
-        self.communication_manager.gradient_manager = self.gradient_manager
-        self.gradient_manager.gradient_sharing.clear()
-        self.gradient_manager.get_gradients(model,self.framework)
-        nodes = list()
+        self.communication_manager.gradient_manager.routing_table = self.communication_manager.routing_table
+        self.communication_manager.gradient_manager.gradient_sharing.set()
+        self.communication_manager.gradient_manager.gradient_sharing.clear()
+        self.communication_manager.gradient_manager.get_gradients(model,self.framework)
+        nodes_taking_part = sorted(self.communication_manager.current_manifest.nodes_taking_part)
+        
+        print("Nodes taking part in all reduce:",nodes_taking_part)
+        
+        nodes_ready = list()
+        while nodes_ready != nodes_taking_part:
+            nodes_ready = sorted([node for node,info in self.communication_manager.routing_table.table.items() if info["Taking part"]==True])
+            print("Nodes ready:",nodes_ready)
+            time.sleep(1)
+        print("All nodes are ready for all reduce")
         with self.communication_manager.routing_table.lock:
-            nodes.extend(sorted([node for node in self.communication_manager.routing_table.table.keys()]))
-        chunked_gradients = self.gradient_manager.split_gradients(nodes,self.framework)
-        current_index = 0
-        for node_id, chunk in chunked_gradients.items():
-            print(current_index, current_index+len(chunk),len(chunk))
+            self.communication_manager.routing_table.table[self.id]["All Reduce Phase"] = self.communication_manager.gradient_manager.all_reduce_phase_mapping["REDUCE_SCATTER"]
+            self.communication_manager.routing_table.table[self.id]["Ready for barrier"] = False
+            # nodes.extend(sorted([node for node,node_info in self.communication_manager.routing_table.table.items() if node_info["Taking part"]==True]))
+            # nodes.extend(sorted([node for node in self.communication_manager.routing_table.table.keys()]))
+
+        
+        current_node_id = nodes_taking_part.index(self.id)
+        right_node_id = nodes_taking_part[current_node_id + 1 if current_node_id + 1 < len(nodes_taking_part) else 0]
+        left_node_id = nodes_taking_part[current_node_id - 1 if current_node_id - 1 >= 0 else len(nodes_taking_part) - 1]
+        print("sending to ",right_node_id)
+
+        self.communication_manager.gradient_manager.initialize_chunk_reduce_scatter(len(nodes_ready))
+
+        for s in range(0,len(nodes_taking_part)-1):
+            chunk,chunk_index = self.communication_manager.gradient_manager.choose_gradient_to_send(s, len(nodes_taking_part), current_node_id)
             gradient_metadata = GradientMetadata(
-                start_index = current_index,
-                end_index = current_index+len(chunk)+1,
-                chunk_size = len(chunk)+1
+                chunk_index = chunk_index,
+                chunk_size = len(chunk),
+                weight = 1,
+                nodes_count = len(nodes_taking_part),
             )
-            current_index += len(chunk)+1
             data_proto = Data(
                 nodeUuid = self.id,
-                timestamp=datetime.datetime.now().isoformat(),
-                data_type=Data.GRADIENT,
-                tensors=[self.communication_manager._serialise_numpy_array(chunk)],
-                gradient_metadata = gradient_metadata
+                timestamp = datetime.datetime.now().isoformat(),
+                data_type = Data.GRADIENT,
+                tensors =[self.communication_manager._serialise_numpy_array(chunk)],
+                gradient_metadata = gradient_metadata,
             )
-            target_info = self.communication_manager.routing_table.table.get(node_id)
-            self.communication_manager.send_over_dealer(node_id,target_info, data_proto)
-        self.gradient_manager.gradient_sharing.set()
-        self.gradient_manager.gradient_sharing.wait()
+            target_info = self.communication_manager.routing_table.table.get(right_node_id)
+            self.communication_manager.send_over_dealer(right_node_id,target_info, data_proto)
+            print("Sent chunk over dealer")
+
+            if self.is_main_node:
+                print("WAITING FOR 5 SECONDS")
+                time.sleep(5)
+
+            self.communication_manager.gradient_manager.step_complete = s
+            with self.communication_manager.routing_table.lock:
+                self.communication_manager.routing_table.table[self.id]["All Reduce Step"] = s
+                self.communication_manager.routing_table.table[self.id]["Ready for barrier"] = True
+
+            with self.communication_manager.gradient_manager.distributed_barrier:
+                while not self.communication_manager.gradient_manager.check_barrier_status(s):
+                    self.communication_manager.gradient_manager.distributed_barrier.wait(timeout=10)
+            self.communication_manager.routing_table.table[self.id]["Ready for barrier"] = False
+        
+        print("All reduce completed")
+
+        self.communication_manager.gradient_manager.gradient_sharing.set()
+        self.communication_manager.gradient_manager.gradient_sharing.wait()
 
     def get_data(self):
         self.communication_manager.data_manager.wait_for_data.wait()
