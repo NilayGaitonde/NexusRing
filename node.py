@@ -37,6 +37,7 @@ from gradientmanager import GradientManager
 from data_sharing_pb2 import Data, TensorInfo, GradientMetadata
 import time
 import datetime
+import uuid
 
 _FRAMEWORKS = Literal["pytorch","tensorflow","mlx","jax"]
 class Node:
@@ -109,7 +110,7 @@ class Node:
                     return False
                 continue
 
-            if not torch.allclose(tensor1, tensor2, rtol=rtol, atol=atol) and {(tensor1 - tensor2).abs().max().item()}!=0.00010000169277191162:
+            if not torch.allclose(tensor1, tensor2, rtol=rtol, atol=atol):
                 print(f"Mismatch for key '{key}'!")
                 print(f"  Node1 value: {tensor1}")
                 print(f"  Node2 value: {tensor2}")
@@ -141,77 +142,93 @@ class Node:
         self.communication_manager.model_manager = self.model_manager
         self.model_manager.load_model(model_path=model,model_weights=model_weights)
         if not self.is_main_node:
+            print("waiting")
             self.communication_manager.request_model_weights()
             self.model_manager.init_weights.wait()
-        return self.model_manager.model  
+        print("Completed. Gotten initial weights")
+        return self.model_manager.model
     
-    def share_gradients(self,model):
-        print("Sharing gradients")
-        self.communication_manager.gradient_manager.routing_table = self.communication_manager.routing_table
-        self.communication_manager.gradient_manager.gradient_sharing.set()
-        self.communication_manager.gradient_manager.gradient_sharing.clear()
-        self.communication_manager.gradient_manager.get_gradients(model,self.framework)
-        nodes_taking_part = sorted(self.communication_manager.current_manifest.nodes_taking_part)
-        
-        print("Nodes taking part in all reduce:",nodes_taking_part)
-        
-        nodes_ready = list()
-        while nodes_ready != nodes_taking_part:
-            nodes_ready = sorted([node for node,info in self.communication_manager.routing_table.table.items() if info["Taking part"]==True])
-            print("Nodes ready:",nodes_ready)
-            time.sleep(1)
-        print("All nodes are ready for all reduce")
-        with self.communication_manager.routing_table.lock:
-            self.communication_manager.routing_table.table[self.id]["All Reduce Phase"] = self.communication_manager.gradient_manager.all_reduce_phase_mapping["REDUCE_SCATTER"]
-            self.communication_manager.routing_table.table[self.id]["Ready for barrier"] = False
-            # nodes.extend(sorted([node for node,node_info in self.communication_manager.routing_table.table.items() if node_info["Taking part"]==True]))
-            # nodes.extend(sorted([node for node in self.communication_manager.routing_table.table.keys()]))
+    def share_gradients(self,model,timeout:float=60.0):
+        """
+        Ring all-reduce (reduce-scatter then all-gather) over the nodes taking part in training.
+        On return, every parameter's .grad holds the average of the gradients across those nodes,
+        so the caller should call optimizer.step() afterwards.
+        """
+        cm = self.communication_manager
+        gm = cm.gradient_manager
+        gm.routing_table = cm.routing_table
+        participants = sorted(cm.current_manifest.nodes_taking_part)
+        gm.nodes_taking_part = participants
+        if self.id not in participants or len(participants) < 2:
+            return  # nothing to reduce
 
-        
-        current_node_id = nodes_taking_part.index(self.id)
-        right_node_id = nodes_taking_part[current_node_id + 1 if current_node_id + 1 < len(nodes_taking_part) else 0]
-        left_node_id = nodes_taking_part[current_node_id - 1 if current_node_id - 1 >= 0 else len(nodes_taking_part) - 1]
-        print("sending to ",right_node_id)
+        # wait until every participant is known and marked as taking part
+        deadline = time.time() + timeout
+        while True:
+            with cm.routing_table.lock:
+                ready = sorted(n for n, info in cm.routing_table.table.items() if info["Taking part"])
+            if ready == participants:
+                break
+            if time.time() > deadline:
+                raise TimeoutError(f"Nodes {sorted(set(participants) - set(ready))} never reported taking part")
+            time.sleep(0.5)
 
-        self.communication_manager.gradient_manager.initialize_chunk_reduce_scatter(len(nodes_ready))
+        n = len(participants)
+        my_index = participants.index(self.id)
+        right_node_id = participants[(my_index + 1) % n]
+        rs, ag = gm.all_reduce_phase_mapping["REDUCE_SCATTER"], gm.all_reduce_phase_mapping["ALL_GATHER"]
+        round_no = gm.begin_round(model, self.framework, n)
 
-        for s in range(0,len(nodes_taking_part)-1):
-            chunk,chunk_index = self.communication_manager.gradient_manager.choose_gradient_to_send(s, len(nodes_taking_part), current_node_id)
-            gradient_metadata = GradientMetadata(
-                chunk_index = chunk_index,
-                chunk_size = len(chunk),
-                weight = 1,
-                nodes_count = len(nodes_taking_part),
-            )
-            data_proto = Data(
-                nodeUuid = self.id,
-                timestamp = datetime.datetime.now().isoformat(),
-                data_type = Data.GRADIENT,
-                tensors =[self.communication_manager._serialise_numpy_array(chunk)],
-                gradient_metadata = gradient_metadata,
-            )
-            target_info = self.communication_manager.routing_table.table.get(right_node_id)
-            self.communication_manager.send_over_dealer(right_node_id,target_info, data_proto)
-            print("Sent chunk over dealer")
+        def publish(phase, step, ready_flag):
+            gm.all_reduce_phase, gm.step_complete, gm.ready_for_barrier = phase, step, ready_flag
+            with cm.routing_table.lock:
+                entry = cm.routing_table.table[self.id]
+                entry["All Reduce Phase"], entry["All Reduce Step"], entry["Ready for barrier"] = phase, step, ready_flag
 
-            if self.is_main_node:
-                print("WAITING FOR 5 SECONDS")
-                time.sleep(5)
+        publish(rs, -1, False)
+        for phase in (rs, ag):
+            for step in range(n - 1):
+                if not (phase == rs and step == 0):
+                    # the chunk sent now was received in the previous step
+                    prev = (rs, n - 2) if (phase == ag and step == 0) else (phase, step - 1)
+                    if not gm.wait_for_step(*prev, timeout=timeout):
+                        publish(gm.all_reduce_phase_mapping["ERROR"], step, False)
+                        raise TimeoutError(f"{self.id}: timed out waiting for phase {prev[0]} step {prev[1]} (round {round_no})")
+                chunk, chunk_index = gm.choose_gradient_to_send(step, n, my_index, phase)
+                data_proto = Data(
+                    nodeUuid = self.id,
+                    timestamp = datetime.datetime.now().isoformat(),
+                    data_type = Data.GRADIENT,
+                    tensors = [cm._serialise_numpy_array(chunk)],
+                    gradient_metadata = GradientMetadata(
+                        chunk_index = chunk_index,
+                        chunk_size = len(chunk),
+                        weight = 1,
+                        nodes_count = n,
+                        phase = phase,
+                        step = step,
+                        round = round_no,
+                    ),
+                )
+                cm.send_over_dealer(right_node_id, cm.routing_table.table.get(right_node_id), data_proto)
+                publish(phase, step, True)
 
-            self.communication_manager.gradient_manager.step_complete = s
-            with self.communication_manager.routing_table.lock:
-                self.communication_manager.routing_table.table[self.id]["All Reduce Step"] = s
-                self.communication_manager.routing_table.table[self.id]["Ready for barrier"] = True
+        # last chunk of the all-gather comes from the left neighbour
+        if not gm.wait_for_step(ag, n - 2, timeout=timeout):
+            publish(gm.all_reduce_phase_mapping["ERROR"], n - 2, False)
+            raise TimeoutError(f"{self.id}: timed out waiting for the final all-gather chunk (round {round_no})")
+        gm.finish_round(model)
+        publish(gm.all_reduce_phase_mapping["COMPLETED"], n - 2, False)
+        print(f"{self.id}: all reduce round {round_no} completed")
 
-            with self.communication_manager.gradient_manager.distributed_barrier:
-                while not self.communication_manager.gradient_manager.check_barrier_status(s):
-                    self.communication_manager.gradient_manager.distributed_barrier.wait(timeout=10)
-            self.communication_manager.routing_table.table[self.id]["Ready for barrier"] = False
-        
-        print("All reduce completed")
-
-        self.communication_manager.gradient_manager.gradient_sharing.set()
-        self.communication_manager.gradient_manager.gradient_sharing.wait()
+    def batches_per_epoch(self) -> int:
+        """
+        Number of batches every participating node can run per epoch. All-reduce needs all nodes to
+        take the same number of steps, so this is the smallest partition size in the manifest.
+        """
+        manifest = self.communication_manager.current_manifest
+        sizes = [len(manifest.partitions[n].batch_ids) for n in manifest.nodes_taking_part]
+        return min(sizes) if sizes else 0
 
     def get_data(self):
         self.communication_manager.data_manager.wait_for_data.wait()
@@ -231,11 +248,20 @@ class Node:
 
                     def __getitem__(self, idx):
                         batch_of_arrays = self.batches[idx]
-
-                        return tuple([torch.from_numpy(arr).float().squeeze().squeeze() for arr in batch_of_arrays])
-                
-                dataset = BatchedNumpyDataset(self.communication_manager.data_manager.local_partition)
-                return torch.utils.data.DataLoader(dataset,batch_size=1,shuffle=True)
+                        # Only squeeze dim 0 if it's a redundant batch wrapper (size 1),
+                        # never squeeze channel dims or other meaningful dimensions
+                        tensors = []
+                        for arr in batch_of_arrays:
+                            t = torch.from_numpy(arr).float()
+                            if t.dim() > 1 and t.shape[0] == 1:
+                                t = t.squeeze(0)
+                            tensors.append(t)
+                        return tuple(tensors)
+                try:
+                    dataset = BatchedNumpyDataset(self.communication_manager.data_manager.local_partition)
+                    return torch.utils.data.DataLoader(dataset,batch_size=None,shuffle=True)
+                except ValueError as e:
+                    return None
             else:
                 import tensorflow as tf
                 for i, data in enumerate(self.communication_manager.data_manager.local_partition):

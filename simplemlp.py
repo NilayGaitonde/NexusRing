@@ -174,7 +174,7 @@ def train_epoch(model, device, loss_fn,optimizer, X,y):
     return loss, logits,acc
     
 def training_loop(dataset,n_epochs, model, device, loss_fn, optimizer,batch_interval=10,epoch_interval=1):
-    print("traaining started")
+    print("training started")
     for epoch in range(n_epochs):
         for i, (X,y) in enumerate(dataset):
             X = X.to(device)

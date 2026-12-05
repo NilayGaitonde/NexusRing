@@ -23,6 +23,9 @@ message GradientMetadata{
     int32 chunk_size = 2;
     int32 weight = 3;
     int32 nodes_count = 4;
+    int32 phase = 5; // 1 = reduce-scatter, 2 = all-gather
+    int32 step = 6; // step within the phase
+    int32 round = 7; // all-reduce round, increments once per share_gradients call
 }
 
 message Data{
