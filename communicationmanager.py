@@ -232,7 +232,7 @@ class CommunicationManager:
         poller.register(self.data_router_socket, zmq.POLLIN)
 
         while not self.stop_event.is_set():
-            socks = dict(poller.poll())
+            socks = dict(poller.poll(1000))  # timeout so the loop notices stop_event
             if self.data_router_socket in socks and socks[self.data_router_socket] == zmq.POLLIN:
                 try:
                     message_parts = self.data_router_socket.recv_multipart()
@@ -272,8 +272,11 @@ class CommunicationManager:
                     print(f"CM {self.id}: ZMQ Error in receiver loop: {e}")
                 except Exception as e:
                     print(f"CM {self.id}: Error processing received message: {e}")
-            
-            time.sleep(0.01)
+
+        # shutting down: flush pending sends for up to 1 s, then close
+        self.data_router_socket.close(linger=0)
+        for node_id in list(self.data_dealer_sockets):
+            self.data_dealer_sockets.pop(node_id).close(linger=1000)
 
     def broadcast_manifest(self,manifest:DataManifest):
         print("broadcasting manifest",manifest.manifest_id[:8])
@@ -380,13 +383,10 @@ class CommunicationManager:
                     self.routing_table.table[self.id]["Seqn Number"] = current_seqn
                     self.routing_table.table[self.id]["Timestamp"] = curr_time
                 time.sleep(np.random.randint(0,5))
-            print("Shutting down broadcasting thread")
-            self.pub_socket.close()
-            self.context.term()
         except Exception as e:
-            print("Shutting down broadcasting thread...",{e})
-            self.pub_socket.close()
-            self.context.term()
+            print("Heartbeat thread error",e)
+        finally:
+            self.pub_socket.close(linger=0)
     
     def _scan_heartbeat_broadcast(self):
         """
@@ -453,17 +453,15 @@ class CommunicationManager:
                     )
                     self.data_manager._add_node(nodeUuid)
                 elif topic.decode() == "MANIFEST":
-                    print("MANIFEST RECEIVEDDDD")
                     manifest = DataManifest()
                     manifest.ParseFromString(message)
                     self._handle_manifest_message(manifest)
                 # print(self.routing_table)
                 # print(f"We have {len(self.routing_table.table)} values in the routing table")
-            print("Shutting down scanning heartbeat thread...")
-            socket.close()
         except Exception as e:
-            print("Shutting down scanning heartbeat thread...",{e})
-            socket.close()
+            print("Scanner thread error",e)
+        finally:
+            socket.close(linger=0)
     
     def _router_thread(self):
         """
@@ -476,9 +474,12 @@ class CommunicationManager:
         nodes = NodeIDs()
         socket.bind(f'tcp://{self.bind_ip}:{self.router_thread_port}')
         # print("Router thread started")
+        poller = zmq.Poller()
+        poller.register(socket, zmq.POLLIN)
         try:
             while not self.stop_event.is_set():
-                # print(f"In router thread: tcp://{self.ip}:{self.router_thread_port}")
+                if not poller.poll(1000):  # timeout so the loop notices stop_event
+                    continue
                 peer_identity, nodes_recv = socket.recv_multipart()
                 peer_identity = peer_identity.decode("utf-8")
                 # print(int.from_bytes(peer_identity,byteorder="big"))
@@ -508,11 +509,11 @@ class CommunicationManager:
                         self.gradient_manager.distributed_barrier.notify_all()
                 # print(f"We have {len(self.routing_table.table)} values in the routing table")
                 # print(self.routing_table)
-            print("Shutting down router thread..")
-            socket.close()
-            context.term()
         except Exception as e:
-            print("Shutting down router thread",e)
+            print("Router thread error",e)
+        finally:
+            socket.close(linger=0)
+            context.term()
              
     def _gossip_thread(self):
         """
@@ -538,11 +539,9 @@ class CommunicationManager:
         except Exception as e:
             print(f"Node {self.id[:8]} Gossip thread error: {e}")
         finally:
-            for target_node_id, socket in self.gossip_dealer_sockets.items():
-                print(f"Node {self.id[:8]} Closing DEALER socket to {target_node_id[:8]}")
-                socket.close()
+            for socket in self.gossip_dealer_sockets.values():
+                socket.close(linger=1000)  # give the departure message up to 1 s to go out
             context.term()
-            print(f"Node {self.id[:8]} Shutting down gossip thread")
 
     def _send_gossip_message(self, context):
         """

@@ -2,13 +2,15 @@
 
 """
     Arguments: heartbeat_port router_port data_port introduction_ip is_main node_id [min_nodes]
-    Two machines: python usage.py 5555 6000 7000 <main laptop LAN IP> True Node1 2
-                  python usage.py 5555 6000 7000 <main laptop LAN IP> False Node2
-    ```python usage.py 5555 6000 7000 127.0.0.1 True Node1```
-    ```python usage.py 5556 6001 7001 127.0.0.1 False Node2```
-    ```python usage.py 5557 6002 7002 127.0.0.1 False Node3```
-    ```python usage.py 5558 6003 7003 127.0.0.1 False Node4```
-    ```python usage.py 5559 6004 7004 127.0.0.1 False Node5```
+    See README.md. Avoid port 7000 (and 5000) on macOS: AirPlay Receiver uses them.
+
+    One machine, 3 nodes:
+        python usage.py 5555 6000 7100 127.0.0.1 True  Node1 3
+        python usage.py 5556 6001 7101 127.0.0.1 False Node2
+        python usage.py 5557 6002 7102 127.0.0.1 False Node3
+    Two machines (main laptop's LAN IP on both):
+        python usage.py 5555 6000 7100 192.168.1.5 True  Node1 2
+        python usage.py 5555 6000 7100 192.168.1.5 False Node2
 """
 
 import numpy as np
@@ -148,4 +150,4 @@ loss_fn = nn.CrossEntropyLoss()
 optimizer = torch.optim.Adam(model.parameters(),lr=lr)
 time.sleep(10)
 training_loop(data,n_epochs,model,node.model_manager.device,loss_fn,optimizer)
-time.sleep(200)
+node.shutdown()

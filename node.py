@@ -104,13 +104,25 @@ class Node:
         Starts the node's discovery process, which includes setting up communication threads.
         This method should be called to initiate the node's functionality.
         """
-        try:
-            discovery_thread = threading.Thread(target=self.discovery)
-            discovery_thread.daemon = True
-            discovery_thread.start()
-        except KeyboardInterrupt:
-            self.stop_event.set()
-            self.communication_manager.close_all_sockets()
+        self.discovery_thread = threading.Thread(target=self.discovery, daemon=True)
+        self.discovery_thread.start()
+
+    def shutdown(self, grace:float=3.0, timeout:float=15.0) -> None:
+        """
+        Stops the node cleanly: waits `grace` seconds so peers can finish the last all-reduce round
+        (leaving earlier would make them redo it without us), announces the departure through gossip,
+        then stops and joins every background thread.
+        """
+        time.sleep(grace)
+        self.stop_event.set()
+        thread = getattr(self, "discovery_thread", None)
+        if thread is not None:
+            thread.join(timeout)
+            if thread.is_alive():
+                print(f"{self.id}: some threads did not stop within {timeout}s")
+                return
+        self.communication_manager.context.term()
+        print(f"{self.id}: shut down")
 
     def _compare_state_dicts(self, sd1, sd2, rtol=1e-05, atol=1e-08):
         import torch
@@ -365,10 +377,6 @@ class Node:
         try:
             while not self.stop_event.is_set():
                 time.sleep(1)
-        except KeyboardInterrupt:
-            print("Shutting down...")
-            self.stop_event.set()
-            self.communication_manager.context.term()
         finally:
             heartbeat_thread.join()
             scan_heartbeat_thread.join()

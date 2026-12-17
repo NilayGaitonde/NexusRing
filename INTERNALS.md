@@ -11,7 +11,7 @@
 | 5 | `gossip_thread` | `Node.discovery()` | `CM._gossip_thread()` | DEALER sockets (one per peer). Periodically sends this node's full routing table to all known live peers (1–3 second random interval). On shutdown, sends one final gossip with odd seqn number (= departing). |
 | 6 | `data_receiver_thread` | `Node.discovery()` | `CM._data_receiver_loop()` | ROUTER socket on data port. Receives four types of messages: `DATA_CHUNK` (training data batches), `MODEL_STATE` (serialized model weights), `GRADIENT` (ring all-reduce chunks), and raw `"hello"` strings (weight-sync requests). |
 
-**Note:** Threads 2–6 are NOT daemon threads. They're joined in `discovery()`'s `finally` block. But `discovery_thread` itself IS a daemon, so if the main thread exits (e.g., `usage.py` finishes), everything dies without clean shutdown.
+**Shutdown:** `Node.shutdown()` waits 3 s so peers can finish the last round, sets `stop_event`, and joins the discovery thread, which joins threads 2–6. Every receive loop polls with a 1 s timeout so it notices `stop_event`. Sockets close with a bounded linger, so a gone peer can't block exit. The gossip thread sends a final message with an odd seqn number so peers drop this node at once instead of waiting 20 s.
 
 ---
 
