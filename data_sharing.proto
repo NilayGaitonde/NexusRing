@@ -26,6 +26,7 @@ message GradientMetadata{
     int32 phase = 5; // 1 = reduce-scatter, 2 = all-gather
     int32 step = 6; // step within the phase
     int32 round = 7; // all-reduce round, increments once per share_gradients call
+    int32 ring_id = 8; // identifies the set of nodes in the ring, changes when a node is dropped
 }
 
 message Data{

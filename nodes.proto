@@ -11,7 +11,7 @@ syntax = "proto3";
 // }
 message NodeID{
     string nodeUuid = 1;
-    float timestep = 2;
+    double timestep = 2; // double: a float32 epoch time is only accurate to about 2 minutes
     int64 seqnNumber = 3; 
     int64 gossipPort = 4;
     int64 dataPort = 5;
@@ -29,6 +29,7 @@ message NodeID{
     }
     AllReducePhase all_reduce_phase = 10;
     bool ready_for_barrier = 11;
+    bool is_main_node = 12; // this node holds the model and data, other nodes request weights from it
 }
 
 message NodeIDs{

@@ -35,20 +35,32 @@ class GradientManager:
         self.state_cv = threading.Condition()
         self.current_round = 0
         self.num_chunks = 0
-        self.received_steps = set()  # {(phase, step)} received from the left neighbour this round
+        self.received_steps = set()  # {(phase, step)} received from the left neighbour this attempt
+        self.ring_id = None          # identifies the node set of the attempt in progress
+        self.dead_nodes = set()      # nodes given up on, never part of a ring again
+        self.startup_gate_passed = False
     
-    def get_gradients(self,model:Any,framework:str) -> None:
-        """Flattens the model's gradients into one 1D numpy array in self.gradients."""
+    def get_gradients(self,model:Any,framework:str,weight:float=1.0) -> None:
+        """
+        Flattens the model's gradients into self.gradients as [weight * gradients..., weight].
+        The trailing weight element travels through the ring with the gradients, so after the
+        all-reduce it holds the total weight and the weighted average can be computed.
+        A weight of 0 means this node has no data this round: its gradients are ignored (they may
+        not even exist) and it contributes zeros.
+        """
         self.framework = framework
-        if framework == "pytorch":
-            all_grads = list()
-            for param in model.parameters():
-                if param.grad is None:
-                    raise RuntimeError("Please transfer gradients only after one backward pass. Model gradients not available.")
-                all_grads.append(param.grad.view(-1).cpu().numpy())
-            self.gradients = np.concatenate(all_grads)
-        else:
+        if framework != "pytorch":
             raise NotImplementedError(f"Gradient sharing is only implemented for pytorch, not '{framework}'.")
+        all_grads = list()
+        for param in model.parameters():
+            if weight == 0:
+                all_grads.append(np.zeros(param.numel(), dtype=np.float32))
+            elif param.grad is None:
+                raise RuntimeError("Please transfer gradients only after one backward pass. Model gradients not available.")
+            else:
+                all_grads.append(param.grad.view(-1).cpu().numpy() * np.float32(weight))
+        flat = np.concatenate(all_grads)
+        self.gradients = np.concatenate([flat, np.array([weight], dtype=flat.dtype)])
 
     def set_gradients(self,model:Any,flat:np.ndarray) -> None:
         """Writes a flat gradient vector back into the model's .grad tensors (pytorch)."""
@@ -56,29 +68,38 @@ class GradientManager:
         offset = 0
         for param in model.parameters():
             n = param.numel()
-            piece = torch.from_numpy(flat[offset:offset + n].copy()).view_as(param.grad)
-            param.grad.copy_(piece.to(param.grad.device, param.grad.dtype))
+            piece = torch.from_numpy(flat[offset:offset + n].copy()).view(param.shape).to(param.device, param.dtype)
+            if param.grad is None:
+                param.grad = piece
+            else:
+                param.grad.copy_(piece)
             offset += n
         if offset != len(flat):
             raise RuntimeError(f"Reduced gradient has {len(flat)} values but the model has {offset} parameters.")
 
-    def begin_round(self,model:Any,framework:str,no_of_nodes:int) -> int:
-        """
-        Starts a new all-reduce round: snapshots local gradients, splits them into chunks
-        and replays any chunks that peers sent for this round before we were ready.
-        """
-        self.get_gradients(model,framework)
+    def start_round(self) -> int:
+        """Starts a new logical all-reduce round. A round may take several attempts if a node dies."""
         with self.state_cv:
             self.current_round += 1
+            self.ring_id = None
+            return self.current_round
+
+    def begin_attempt(self,model:Any,framework:str,no_of_nodes:int,ring_id:int,weight:float=1.0) -> None:
+        """
+        Starts one attempt at the current round for the ring identified by ring_id: snapshots local
+        gradients, splits them into chunks and replays chunks that peers sent early.
+        """
+        self.get_gradients(model,framework,weight)
+        with self.state_cv:
             self.received_steps = set()
             self.num_chunks = no_of_nodes
+            self.ring_id = ring_id
             self.initialize_chunk_reduce_scatter(no_of_nodes)
             self.gradients_ready.set()
             buffered, self.buffered_gradients = self.buffered_gradients, list()
             for sender_identity, data_proto in buffered:
                 self._handle_chunk_locked(sender_identity, data_proto)
             self.state_cv.notify_all()
-            return self.current_round
 
     def wait_for_step(self,phase:int,step:int,timeout:float=60.0) -> bool:
         """Blocks until the chunk for (phase, step) has arrived from the left neighbour."""
@@ -86,12 +107,19 @@ class GradientManager:
             return self.state_cv.wait_for(lambda: (phase,step) in self.received_steps, timeout=timeout)
 
     def finish_round(self,model:Any) -> None:
-        """Reassembles the reduced chunks, averages them and writes them into the model's gradients."""
+        """
+        Reassembles the reduced chunks and writes the weighted average into the model's gradients.
+        After the all-reduce the vector holds sum(weight_i * grad_i) followed by sum(weight_i).
+        If every node had weight 0 this round, the gradients are set to zero.
+        """
         with self.state_cv:
             n = self.num_chunks
-            flat = np.concatenate([self.partial_aggregated_chunks[i] for i in range(n)]) / n
+            flat = np.concatenate([self.partial_aggregated_chunks[i] for i in range(n)])
             self.gradients_ready.clear()
-        self.set_gradients(model,flat)
+            self.ring_id = None
+        total_weight = flat[-1]
+        averaged = flat[:-1] / total_weight if total_weight > 0 else np.zeros_like(flat[:-1])
+        self.set_gradients(model,averaged)
 
     def update_node_step_map(self,routing_table:Dict[str,List]) -> None:
         for node,info in routing_table.items():
@@ -136,12 +164,12 @@ class GradientManager:
     def _handle_chunk_locked(self, sender_identity:str, data_proto:Data) -> None:
         """Applies one chunk. Caller must hold state_cv."""
         meta = data_proto.gradient_metadata
-        if meta.round > self.current_round:
-            # sender is ahead of us (or we haven't computed local gradients yet)
-            self.buffered_gradients.append((sender_identity, data_proto))
-            return
         if meta.round < self.current_round:
             print(f"Dropping stale gradient chunk from {sender_identity} (round {meta.round}, current {self.current_round})")
+            return
+        if meta.round > self.current_round or meta.ring_id != self.ring_id:
+            # sender is ahead of us, or has a different view of who is in the ring. Keep it in case we catch up.
+            self.buffered_gradients.append((sender_identity, data_proto))
             return
         incoming = self.deserialize_numpy_array(data_proto.tensors[0])
         if meta.phase == self.all_reduce_phase_mapping["ALL_GATHER"]:

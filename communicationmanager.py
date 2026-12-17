@@ -17,7 +17,7 @@ import torch
 import uuid
 
 class CommunicationManager:
-    def __init__(self,stop_event:threading.Event,heartbeat_thread_port:int=5555,router_thread_port:int=6000,data_port:int=7000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1"):
+    def __init__(self,stop_event:threading.Event,heartbeat_thread_port:int=5555,router_thread_port:int=6000,data_port:int=7000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1",is_main_node:bool=False,introduction_port:int=5555):
         self.id = str(uuid.uuid4()) if nodeID is None else nodeID
         self.stop_event = stop_event
         self.heartbeat_thread_port = heartbeat_thread_port
@@ -26,7 +26,9 @@ class CommunicationManager:
         self.nodeid_send = NodeID()
         self.data_port = data_port
         self.ip = get('https://api.ipify.org').content.decode('utf8') if introductionNodeIPAddress != "127.0.0.1" else introductionNodeIPAddress
-        self.routing_table = RoutingTable(self.id,self.heartbeat_thread_port,self.data_port,self.router_thread_port,self.ip)
+        self.is_main_node = is_main_node
+        self.introduction_port = introduction_port  # heartbeat port of the introduction node
+        self.routing_table = RoutingTable(self.id,self.heartbeat_thread_port,self.data_port,self.router_thread_port,self.ip,is_main_node)
         self.seqnNumber = 0
         self.introductionNodeIPAddress = introductionNodeIPAddress
         self.gossip_connections = {}
@@ -43,45 +45,37 @@ class CommunicationManager:
         self.expected_batch_ids = None  # set once a manifest arrives
         self.current_manifest = None
 
-    def request_model_weights(self):
+    def request_model_weights(self, timeout:float=60.0):
         """
-        Sends a ready message to the main node to signal that it is ready to receive the model weights
+        Finds the main node in the routing table (the node that announces itself as main in its
+        heartbeats and gossip) and asks it for the initial model weights until they arrive.
         """
-        print(f"{self.id} requesting model weights from introduction node at {self.introductionNodeIPAddress}")
-        data_port = 0000
-        target_node_id = None
-        if self.introductionNodeIPAddress == "127.0.0.1": # TODO: DEBUGGING AT LOCAL LEVEL
-            print(self.routing_table.table.keys())
-            target_node_id = "Node1"
-            if self.routing_table.table.get(target_node_id) is None:
-                print("None")
-                time.sleep(0.5)
-            data_port = self.routing_table.table.get(target_node_id)["Data Port"]
-        else:
-            for node_id,value in self.routing_table.table.items():
-                if value["IP"] == self.introductionNodeIPAddress:
-                    data_port = value["Data Port"]
-                    target_node_id = node_id
-                    break
+        print(f"{self.id} looking for the main node to request model weights")
+        deadline = time.time() + timeout
+        target_node_id = target_ip = data_port = None
+        while target_node_id is None:
+            with self.routing_table.lock:
+                for node_id, info in self.routing_table.table.items():
+                    if node_id != self.id and info.get("Main node") and info["Seqn Number"] % 2 == 0:
+                        target_node_id, target_ip, data_port = node_id, info["IP"], info["Data Port"]
+                        break
             if target_node_id is None:
-                print(f"Introduction node {self.introductionNodeIPAddress} not found in routing table. Cannot request weights.")
-                return
+                if self.stop_event.is_set() or time.time() > deadline:
+                    raise TimeoutError(f"{self.id}: no main node found in the routing table after {timeout}s")
+                time.sleep(0.5)
 
-        print(target_node_id)
-        print(self.data_dealer_sockets)
         dealer_socket = self.data_dealer_sockets.get(target_node_id)
-        print("dealer socket for target node is",dealer_socket)
         if not dealer_socket:
             try:
                 dealer_socket = self.context.socket(zmq.DEALER)
                 dealer_socket.setsockopt_string(zmq.IDENTITY, self.id)
-                dealer_socket.connect(f"tcp://{self.introductionNodeIPAddress}:{data_port}")
+                dealer_socket.connect(f"tcp://{target_ip}:{data_port}")
                 self.data_dealer_sockets[target_node_id] = dealer_socket
-                print(f"CM {self.id}: Connected DEALER socket to introduction node at tcp://{self.introductionNodeIPAddress}:{data_port}\n{self.data_dealer_sockets}")
+                print(f"CM {self.id}: Connected DEALER socket to main node {target_node_id} at tcp://{target_ip}:{data_port}")
             except zmq.error.ZMQError as e:
                 print(f"CM {self.id}: ZMQ Error connecting DEALER for model request: {e}")
                 return
-        while not self.model_manager.init_weights.is_set():
+        while not self.model_manager.init_weights.is_set() and not self.stop_event.is_set():
             print("Waiting for initial model weights")
             try:
                 dealer_socket.send_string("hello")
@@ -90,7 +84,6 @@ class CommunicationManager:
             except zmq.error.ZMQError as e:
                 print(f"{self.id} ZMQ Error sending 'hello' to {target_node_id}: {e}")
             time.sleep(1)
-    
 
     def _serialise_numpy_array(self,array:np.ndarray) -> TensorInfo:
         return TensorInfo(
@@ -138,6 +131,12 @@ class CommunicationManager:
             )
         
             self.send_over_dealer(target_node_id,target_info,data_proto)
+
+    def drop_peer(self, node_id:str) -> None:
+        """Closes the data socket to a node that has left or died."""
+        sock = self.data_dealer_sockets.pop(node_id, None)
+        if sock is not None:
+            sock.close(linger=0)
 
     def send_over_dealer(self, target_node_id, target_info, proto_message):
         dealer_socket = self.data_dealer_sockets.get(target_node_id)
@@ -231,6 +230,8 @@ class CommunicationManager:
                     try:
                         text = protobuf_payload.decode('utf-8')
                         if text.lower() == "hello":
+                            if self.model_manager is None:
+                                continue  # model not loaded yet, the requester retries every second
                             print("Model weight request received", sender_identity)
                             self.sync_initial_weights(sender_identity)
                             continue
@@ -351,6 +352,7 @@ class CommunicationManager:
                 self.nodeid_send.all_reduce_phase = self.gradient_manager.all_reduce_phase
                 self.nodeid_send.ready_for_barrier = self.gradient_manager.ready_for_barrier
                 self.nodeid_send.participating = self.taking_part
+                self.nodeid_send.is_main_node = self.is_main_node
                 self.pub_socket.send_multipart([b"HEARTBEAT",self.nodeid_send.SerializeToString()])
                 # Re-publish the manifest so nodes that joined or connected late still receive it.
                 manifest = self.current_manifest
@@ -380,22 +382,28 @@ class CommunicationManager:
         """
         socket = self.context.socket(zmq.SUB)
         socket.setsockopt_string(zmq.SUBSCRIBE,"")
-        # print("Scanner for broadcast thread started")
-        predefined_nodes = []
-        if self.ip == self.introductionNodeIPAddress: # TODO: special case for testing
-            predefined_nodes = [("127.0.0.1",self.heartbeat_thread_port+1 if self.heartbeat_thread_port < 5557 else self.heartbeat_thread_port-1)]
-            predefined_nodes.append(("127.0.0.1",5555))
-            # predefined_nodes = [("127.0.0.1",5555),("127.0.0.1",5556),("127.0.0.1",5557),("127.0.0.1",5558)]
-            socket.connect(f'tcp://{self.ip}:{self.heartbeat_thread_port}')
-            for ip, port in predefined_nodes:
-                if port!=self.heartbeat_thread_port:
-                    socket.connect(f'tcp://{ip}:{port}')
-        else:
-            socket.connect(f'tcp://{self.introductionNodeIPAddress}:{self.heartbeat_thread_port}')
-        print("Connected to introduction node heartbeat port",predefined_nodes)
-        print(f"Node {self.id[:8]} Scanner thread started, listening on tcp://{self.ip}:{self.heartbeat_thread_port}")
+        connected = set()
+
+        def connect_to(ip, port):
+            if (ip, port) not in connected:
+                socket.connect(f"tcp://{ip}:{port}")
+                connected.add((ip, port))
+
+        # Bootstrap from the introduction node. Every other peer is found through gossip.
+        connect_to(self.introductionNodeIPAddress, self.introduction_port)
+        print(f"Node {self.id[:8]} Scanner thread started, introduction node tcp://{self.introductionNodeIPAddress}:{self.introduction_port}")
+        poller = zmq.Poller()
+        poller.register(socket, zmq.POLLIN)
         try:
             while not self.stop_event.is_set():
+                # subscribe to the heartbeat port of every live peer we have learned about
+                with self.routing_table.lock:
+                    peers = [(info["IP"], info["Heartbeat Port"]) for node_id, info in self.routing_table.table.items()
+                             if node_id != self.id and info["Seqn Number"] % 2 == 0]
+                for ip, port in peers:
+                    connect_to(ip, port)
+                if not poller.poll(1000):
+                    continue
                 message_parts = socket.recv_multipart()
                 if len(message_parts) != 2:
                     print(f"Received unexpected number of message parts: {len(message_parts)}")
@@ -405,14 +413,15 @@ class CommunicationManager:
                 topic = message_parts[0]
                 message = message_parts[1]
                 if topic.decode() == "HEARTBEAT":
-                    self.nodeid_send.ParseFromString(message)
-                    nodeUuid = self.nodeid_send.nodeUuid
+                    heartbeat_msg = NodeID()
+                    heartbeat_msg.ParseFromString(message)
+                    nodeUuid = heartbeat_msg.nodeUuid
                     timestep = time.time()
-                    seqnNumber = self.nodeid_send.seqnNumber
-                    request_thread_port = self.nodeid_send.gossipPort
-                    nodeIP = self.nodeid_send.nodeIP
-                    subscriber_thread_port = self.nodeid_send.heartbeatPort
-                    data_port = self.nodeid_send.dataPort
+                    seqnNumber = heartbeat_msg.seqnNumber
+                    request_thread_port = heartbeat_msg.gossipPort
+                    nodeIP = heartbeat_msg.nodeIP
+                    subscriber_thread_port = heartbeat_msg.heartbeatPort
+                    data_port = heartbeat_msg.dataPort
                     self.routing_table.add_route(
                         node_id=nodeUuid,
                         timestamp=timestep,
@@ -422,10 +431,11 @@ class CommunicationManager:
                         ip=nodeIP,
                         src="Scan",
                         data_port=data_port,
-                        all_reduce_step=self.nodeid_send.all_reduce_step,
-                        all_reduce_phase=self.nodeid_send.all_reduce_phase,
-                        ready_for_barrier=self.nodeid_send.ready_for_barrier,
-                        taking_part=self.nodeid_send.participating
+                        all_reduce_step=heartbeat_msg.all_reduce_step,
+                        all_reduce_phase=heartbeat_msg.all_reduce_phase,
+                        ready_for_barrier=heartbeat_msg.ready_for_barrier,
+                        taking_part=heartbeat_msg.participating,
+                        is_main_node=heartbeat_msg.is_main_node
                     )
                     self.data_manager._add_node(nodeUuid)
                 elif topic.decode() == "MANIFEST":
@@ -465,7 +475,7 @@ class CommunicationManager:
                     # self.routing_table.add_route(node.nodeUuid,node.timestep,node.seqnNumber,node.gossipPort,node.heartbeatPort,node.nodeIP,"Router")
                     self.routing_table.add_route(
                         node_id=node.nodeUuid, 
-                        timestamp=node.timestep, 
+                        timestamp=time.time(),  # local receive time, independent of the sender's clock
                         seqn_number=node.seqnNumber, 
                         request_port=node.gossipPort, 
                         heartbeat_port= node.heartbeatPort, 
@@ -475,7 +485,8 @@ class CommunicationManager:
                         all_reduce_step=node.all_reduce_step, 
                         all_reduce_phase= node.all_reduce_phase, 
                         ready_for_barrier=node.ready_for_barrier,
-                        taking_part=node.participating
+                        taking_part=node.participating,
+                        is_main_node=node.is_main_node
                     )
 
                     self.data_manager._add_node(node.nodeUuid)
@@ -540,12 +551,17 @@ class CommunicationManager:
                 node_proto.all_reduce_phase = info["All Reduce Phase"]
                 node_proto.ready_for_barrier = info["Ready for barrier"]
                 node_proto.participating = info["Taking part"]
+                node_proto.is_main_node = info["Main node"]
                 nodes_to_send_proto.nodeIds.append(node_proto)
                 # print("sending this over the gossip message for ", node_id ,self.gradient_manager.step_complete, self.gradient_manager.all_reduce_phase, self.gradient_manager.ready_for_barrier)
+            now = time.time()
             live_peers = [
                 peer_id for peer_id, info in self.routing_table.table.items()
-                if peer_id != self.id and info["Seqn Number"] % 2 == 0
+                if peer_id != self.id and info["Seqn Number"] % 2 == 0 and now - info["Timestamp"] <= self.routing_table.STALE_AFTER
             ]
+        # close sockets to peers that left or went silent (only this thread uses these sockets)
+        for peer_id in [p for p in self.gossip_dealer_sockets if p not in live_peers]:
+            self.gossip_dealer_sockets.pop(peer_id).close(linger=0)
         if not nodes_to_send_proto.nodeIds:
             return
         serialized_nodes_to_send = nodes_to_send_proto.SerializeToString()

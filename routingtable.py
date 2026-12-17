@@ -15,7 +15,11 @@ class RoutingTable:
             request_port (int): The port used by the local node for gossip messages (ROUTER socket).
             ip (str): The IP address of the local node.
     """
-    def __init__(self,own_uuid:str,heartbeat_port:int,data_port:int,request_port:int,ip:str):
+    # A node whose entry hasn't advanced for this many seconds is treated as dead.
+    # Heartbeats go out every 0-4 s and gossip every 1-3 s, so this leaves a wide margin.
+    STALE_AFTER = 20.0
+
+    def __init__(self,own_uuid:str,heartbeat_port:int,data_port:int,request_port:int,ip:str,is_main_node:bool=False):
         """
         Initializes the RoutingTable for a given node.
 
@@ -29,10 +33,10 @@ class RoutingTable:
         self.my_uuid = own_uuid
         self.timestamp_creation = time.time()
         self.table = dict()
-        self.table = {self.my_uuid:{"Timestamp":self.timestamp_creation,"Seqn Number":0000,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip,"All Reduce Step":-1,"All Reduce Phase":0,"Ready for barrier":False,"Taking part": False}}
+        self.table = {self.my_uuid:{"Timestamp":self.timestamp_creation,"Seqn Number":0000,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip,"All Reduce Step":-1,"All Reduce Phase":0,"Ready for barrier":False,"Taking part": False,"Main node": is_main_node}}
         self.lock = threading.Lock()
     
-    def add_route(self,node_id:str, timestamp:float, seqn_number:int, request_port: int, heartbeat_port:int, data_port:int, ip:str, all_reduce_step:int, all_reduce_phase:int, ready_for_barrier:bool, taking_part:bool=False, src:str="") -> None:
+    def add_route(self,node_id:str, timestamp:float, seqn_number:int, request_port: int, heartbeat_port:int, data_port:int, ip:str, all_reduce_step:int, all_reduce_phase:int, ready_for_barrier:bool, taking_part:bool=False, src:str="", is_main_node:bool=False) -> None:
         """
         Adds a new node entry or updates an existing one in the routing table based on sequence numbers.
         A route is added/updated only if the received sequence number is higher than the current one for that node.
@@ -52,19 +56,25 @@ class RoutingTable:
         with self.lock:
             if seqn_number % 2 == 1 and node_id != self.my_uuid:
                 # closed connection
-                self.table.pop(node_id)
+                self.table.pop(node_id, None)
             else:
                 if node_id in self.table.keys():
                     # print(f"{node_id}|{seqn_number} {self.table[self.my_uuid]['Seqn Number']} and {timestamp} {self.table[self.my_uuid]['Timestamp']}") if src == "Router" else print("")
                     if seqn_number > self.table[node_id]["Seqn Number"]:
                         # print(f"Updating {node_id}: new {seqn_number} and {timestamp} from {src}")
-                        self.table[node_id]={"Timestamp":timestamp,"Seqn Number":seqn_number,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip,"All Reduce Step":all_reduce_step,"All Reduce Phase":all_reduce_phase, "Ready for barrier":ready_for_barrier,"Taking part": taking_part}
+                        self.table[node_id]={"Timestamp":timestamp,"Seqn Number":seqn_number,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip,"All Reduce Step":all_reduce_step,"All Reduce Phase":all_reduce_phase, "Ready for barrier":ready_for_barrier,"Taking part": taking_part,"Main node": is_main_node}
                 else:
-                    self.table[node_id]={"Timestamp":timestamp,"Seqn Number":seqn_number,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip,"All Reduce Step":all_reduce_step,"All Reduce Phase":all_reduce_phase, "Ready for barrier":ready_for_barrier,"Taking part": taking_part}
+                    self.table[node_id]={"Timestamp":timestamp,"Seqn Number":seqn_number,"Gossip Port":request_port,"Heartbeat Port":heartbeat_port,"Data Port":data_port,"IP":ip,"All Reduce Step":all_reduce_step,"All Reduce Phase":all_reduce_phase, "Ready for barrier":ready_for_barrier,"Taking part": taking_part,"Main node": is_main_node}
 
         # Remove the nodes that haven't been updated for a while
         # self.cleanup()
         
+    def is_alive(self, node_id:str) -> bool:
+        """True if the node is in the table, not departing (even seqn) and was heard from recently."""
+        with self.lock:
+            info = self.table.get(node_id)
+            return info is not None and info["Seqn Number"] % 2 == 0 and (time.time() - info["Timestamp"]) <= self.STALE_AFTER
+
     def cleanup(self):
         """
         Removes entries from the routing table that haven't been updated for a specified duration (60 seconds).

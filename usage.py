@@ -23,14 +23,22 @@ warnings.filterwarnings("ignore")
 
 def accuracy(true_y, pred_y):
     return (true_y == pred_y).float().mean()
-def train_epoch(model, device, loss_fn,optimizer, X,y):
-    logits = model(X)
-    loss = loss_fn(logits, y)
-    y_pred = torch.argmax(logits,dim=1)
-    acc = accuracy(y,y_pred)
+def train_epoch(model, device, loss_fn,optimizer, X=None,y=None):
+    """
+    One training step. With X=None this node has no batch left this epoch: it still joins the
+    all-reduce with weight 0 and applies the shared gradients so its weights stay in sync.
+    """
     optimizer.zero_grad()
-    loss.backward()
-    node.share_gradients(model)  # replaces each .grad with the average across nodes
+    if X is None:
+        loss = logits = acc = None
+        weight = 0.0
+    else:
+        logits = model(X)
+        loss = loss_fn(logits, y)
+        acc = accuracy(y,torch.argmax(logits,dim=1))
+        loss.backward()
+        weight = float(len(X))  # larger batches count for more in the average
+    node.share_gradients(model, weight=weight)  # replaces each .grad with the weighted average across nodes
     optimizer.step()
     return loss,logits,acc
     
@@ -44,20 +52,23 @@ def evaluate(model, device, X, y):
 def training_loop(dataset,n_epochs, model, device, loss_fn, optimizer,batch_interval=10,epoch_interval=1):
     model = model.to(device)
     print("traaining started")
-    steps_per_epoch = node.batches_per_epoch()
+    rounds_per_epoch = node.rounds_per_epoch()  # the largest partition; nodes with fewer batches join with weight 0
     if dataset:
         print(f"Held-out accuracy before training: {evaluate(model, device, holdout_X, holdout_y):.3f}")
+        print(f"{len(dataset)} local batches, {rounds_per_epoch} rounds per epoch")
         for epoch in range(n_epochs):
             loss_sum, acc_sum, steps = 0.0, 0.0, 0
-            for i, (X,y) in enumerate(dataset):
-                if i >= steps_per_epoch:
-                    break  # every node must take the same number of all-reduce steps
-                X = X.to(device)
-                y = y.to(device)
-                loss,logits,acc = train_epoch(model,device,loss_fn,optimizer,X,y)
+            batches = iter(dataset)
+            for i in range(rounds_per_epoch):
+                batch = next(batches, None)
+                if batch is None:
+                    train_epoch(model,device,loss_fn,optimizer)
+                    continue
+                X,y = batch
+                loss,logits,acc = train_epoch(model,device,loss_fn,optimizer,X.to(device),y.to(device))
                 loss_sum += loss.item(); acc_sum += acc.item(); steps += 1
             if epoch % epoch_interval == 0:
-                print(f"Epoch: {epoch}, Steps: {steps}, Mean loss: {loss_sum/steps:.4f}, Mean train accuracy: {acc_sum/steps:.3f}, Held-out accuracy: {evaluate(model, device, holdout_X, holdout_y):.3f}")
+                print(f"Epoch: {epoch}, Batches used: {steps}/{rounds_per_epoch}, Mean loss: {loss_sum/max(steps,1):.4f}, Mean train accuracy: {acc_sum/max(steps,1):.3f}, Held-out accuracy: {evaluate(model, device, holdout_X, holdout_y):.3f}")
         print("FINAL WEIGHT CHECKSUM", sum(p.detach().cpu().double().sum().item() for p in model.parameters()))
     else:
         print("This node is not taking part in the training")
@@ -117,7 +128,8 @@ model = SimpleCNN(NUM_CLASSES)
 model = node.add_model(model, framework="pytorch", model_weights=model.state_dict())
 print("model added")
 torch.save(model.state_dict(), f"{sys.argv[6]}.pth")
-node._compare_state_dicts(sd1=torch.load("Node1.pth", weights_only=True), sd2=model.state_dict())
+if os.path.exists("Node1.pth"):  # only a same-folder debugging aid, other machines don't have this file
+    node._compare_state_dicts(sd1=torch.load("Node1.pth", weights_only=True), sd2=model.state_dict())
 if sys.argv[6] == "Node1":
     print("ADDING DATA")
     node.add_data(iter(test_loader))
