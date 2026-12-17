@@ -2,7 +2,7 @@ import threading
 from datamanager import DataManager
 from modelmanager import ModelManager
 from gradientmanager import GradientManager
-from requests import get
+import socket as _socket
 from routingtable import RoutingTable
 import time
 from typing import Any, Union, List
@@ -17,7 +17,7 @@ import torch
 import uuid
 
 class CommunicationManager:
-    def __init__(self,stop_event:threading.Event,heartbeat_thread_port:int=5555,router_thread_port:int=6000,data_port:int=7000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1",is_main_node:bool=False,introduction_port:int=5555):
+    def __init__(self,stop_event:threading.Event,heartbeat_thread_port:int=5555,router_thread_port:int=6000,data_port:int=7000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1",is_main_node:bool=False,introduction_port:int=5555,own_ip:str=None):
         self.id = str(uuid.uuid4()) if nodeID is None else nodeID
         self.stop_event = stop_event
         self.heartbeat_thread_port = heartbeat_thread_port
@@ -25,7 +25,9 @@ class CommunicationManager:
         self.peer_addresses = list()
         self.nodeid_send = NodeID()
         self.data_port = data_port
-        self.ip = get('https://api.ipify.org').content.decode('utf8') if introductionNodeIPAddress != "127.0.0.1" else introductionNodeIPAddress
+        self.ip = own_ip or self._detect_own_ip(introductionNodeIPAddress)  # address advertised to peers
+        # loopback-only for local runs, every interface otherwise, so a wrong advertised IP can't break bind()
+        self.bind_ip = "127.0.0.1" if self.ip == "127.0.0.1" else "*"
         self.is_main_node = is_main_node
         self.introduction_port = introduction_port  # heartbeat port of the introduction node
         self.routing_table = RoutingTable(self.id,self.heartbeat_thread_port,self.data_port,self.router_thread_port,self.ip,is_main_node)
@@ -44,6 +46,18 @@ class CommunicationManager:
         self.taking_part = False
         self.expected_batch_ids = None  # set once a manifest arrives
         self.current_manifest = None
+
+    @staticmethod
+    def _detect_own_ip(introduction_ip:str) -> str:
+        """
+        The address other nodes can reach us on: loopback for a local run, otherwise the address of the
+        network interface used to reach the introduction node (no packet is sent). Pass own_ip to override.
+        """
+        if introduction_ip in ("127.0.0.1", "localhost"):
+            return "127.0.0.1"
+        with _socket.socket(_socket.AF_INET, _socket.SOCK_DGRAM) as probe:
+            probe.connect((introduction_ip, 9))
+            return probe.getsockname()[0]
 
     def request_model_weights(self, timeout:float=60.0):
         """
@@ -213,7 +227,7 @@ class CommunicationManager:
             print(f"{self.id} ZMQ Error sending model weights to {sender_identity}: {e}")
     
     def _data_receiver_loop(self):
-        self.data_router_socket.bind(f'tcp://{self.ip}:{self.data_port}')
+        self.data_router_socket.bind(f'tcp://{self.bind_ip}:{self.data_port}')
         poller = zmq.Poller()
         poller.register(self.data_router_socket, zmq.POLLIN)
 
@@ -334,7 +348,7 @@ class CommunicationManager:
         These messages contain the node's UUID, current timestamp, sequence number,
         and its network configuration (ports, IP). The sequence number is incremented by 2.
         """
-        self.pub_socket.bind(f'tcp://{self.ip}:{self.heartbeat_thread_port}')
+        self.pub_socket.bind(f'tcp://{self.bind_ip}:{self.heartbeat_thread_port}')
         # print("Broadcast thread started")
         try:
             while not self.stop_event.is_set():
@@ -460,7 +474,7 @@ class CommunicationManager:
         context = zmq.Context()
         socket = context.socket(zmq.ROUTER)
         nodes = NodeIDs()
-        socket.bind(f'tcp://{self.ip}:{self.router_thread_port}')
+        socket.bind(f'tcp://{self.bind_ip}:{self.router_thread_port}')
         # print("Router thread started")
         try:
             while not self.stop_event.is_set():

@@ -1,6 +1,9 @@
 # this is how i am hoping/wishing the system is used.
 
 """
+    Arguments: heartbeat_port router_port data_port introduction_ip is_main node_id [min_nodes]
+    Two machines: python usage.py 5555 6000 7000 <main laptop LAN IP> True Node1 2
+                  python usage.py 5555 6000 7000 <main laptop LAN IP> False Node2
     ```python usage.py 5555 6000 7000 127.0.0.1 True Node1```
     ```python usage.py 5556 6001 7001 127.0.0.1 False Node2```
     ```python usage.py 5557 6002 7002 127.0.0.1 False Node3```
@@ -97,7 +100,7 @@ except FileNotFoundError:
     print("")
 
 # node initialisation
-node = Node(heartbeat_thread_port=int(sys.argv[1]),router_thread_port=int(sys.argv[2]),data_thread_port=int(sys.argv[3]),introductionNodeIPAddress=sys.argv[4],nodeID=sys.argv[6],isMainNode=sys.argv[5])
+node = Node(heartbeat_thread_port=int(sys.argv[1]),router_thread_port=int(sys.argv[2]),data_thread_port=int(sys.argv[3]),introductionNodeIPAddress=sys.argv[4],nodeID=sys.argv[6],isMainNode=sys.argv[5],own_ip=os.environ.get("NEXUSRING_IP"))
 node.begin()
 
 data = np.random.rand(1000,10)
@@ -130,7 +133,10 @@ print("model added")
 torch.save(model.state_dict(), f"{sys.argv[6]}.pth")
 if os.path.exists("Node1.pth"):  # only a same-folder debugging aid, other machines don't have this file
     node._compare_state_dicts(sd1=torch.load("Node1.pth", weights_only=True), sd2=model.state_dict())
-if sys.argv[6] == "Node1":
+if node.is_main_node:
+    min_nodes = int(sys.argv[7]) if len(sys.argv) > 7 else 1  # wait for the other nodes before splitting the data
+    print(f"Waiting for {min_nodes} nodes")
+    node.wait_for_nodes(min_nodes)
     print("ADDING DATA")
     node.add_data(iter(test_loader))
     # torch.save(model.state_dict(), "Node1.pth")

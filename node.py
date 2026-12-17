@@ -45,7 +45,7 @@ class _RingChanged(Exception):
 
 _FRAMEWORKS = Literal["pytorch","tensorflow","mlx","jax"]
 class Node:
-    def __init__(self,heartbeat_thread_port:int=5555,router_thread_port:int=6000,data_thread_port:int=7000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1",hash_fn:str="ketama",isMainNode:bool=False,introduction_port:int=5555):
+    def __init__(self,heartbeat_thread_port:int=5555,router_thread_port:int=6000,data_thread_port:int=7000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1",hash_fn:str="ketama",isMainNode:bool=False,introduction_port:int=5555,own_ip:str=None):
         """
         Represents a single node in the NexusRing distributed system.   
         Each node manages its own routing table, sends and receives heartbeat signals,
@@ -55,6 +55,7 @@ class Node:
             router_thread_port (int): The port for the ROUTER socket used in gossip.
             introductionNodeIPAddress (str): The IP address of a known node to connect to initially.
             introduction_port (int): The heartbeat port of that node. Other peers are found through gossip.
+            own_ip (str): The address this node binds to and advertises. Detected automatically when None.
             isMainNode (bool | str): True (or "True") for the node that holds the model and data.
             nodeID (str): A custom ID for the node. If None, a UUID will be generated.
             hash_fn (str): The hash function you want to use for data hashing. Default = ketama
@@ -72,6 +73,7 @@ class Node:
             nodeID=self.id,
             is_main_node=self.is_main_node,
             introduction_port=introduction_port,
+            own_ip=own_ip,
         )
         self.model_manager = None
         self.framework = "pytorch"
@@ -83,6 +85,20 @@ class Node:
             data (Union[np.ndarray, List[Dict], List[Any]]): Data to be added and redistributed.
         """
         self.local_data = self.communication_manager.chunk_and_send_data(data)
+    def wait_for_nodes(self, count:int, timeout:float=120.0) -> None:
+        """Blocks until `count` nodes (including this one) are alive in the routing table."""
+        table = self.communication_manager.routing_table
+        deadline = time.time() + timeout
+        while True:
+            with table.lock:
+                known = list(table.table)
+            alive = [n for n in known if table.is_alive(n)]
+            if len(alive) >= count:
+                return
+            if time.time() > deadline:
+                raise TimeoutError(f"Only {len(alive)} of {count} nodes found after {timeout}s: {alive}")
+            time.sleep(0.5)
+
     def begin(self):
         """
         Starts the node's discovery process, which includes setting up communication threads.
