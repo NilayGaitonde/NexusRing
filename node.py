@@ -322,7 +322,9 @@ class Node:
                         # never squeeze channel dims or other meaningful dimensions
                         tensors = []
                         for arr in batch_of_arrays:
-                            t = torch.from_numpy(arr).float()
+                            t = torch.from_numpy(np.array(arr))  # copy: frombuffer arrays are read-only
+                            # keep integer arrays (e.g. class labels) as int64, floats as float32
+                            t = t.long() if not t.is_floating_point() else t.float()
                             if t.dim() > 1 and t.shape[0] == 1:
                                 t = t.squeeze(0)
                             tensors.append(t)
