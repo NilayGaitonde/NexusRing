@@ -17,6 +17,9 @@ import torch
 import uuid
 
 class CommunicationManager:
+    # A weight request is answered at most this often per node, and a node repeats its request this often.
+    # A 43 MB model takes several seconds over Wi-Fi, so answering every 1 s floods the link.
+    WEIGHT_RESEND_S = 15.0
     def __init__(self,stop_event:threading.Event,heartbeat_thread_port:int=5555,router_thread_port:int=6000,data_port:int=7000,introductionNodeIPAddress:str="127.0.0.1",nodeID:str="Node1",is_main_node:bool=False,introduction_port:int=5555,own_ip:str=None):
         self.id = str(uuid.uuid4()) if nodeID is None else nodeID
         self.stop_event = stop_event
@@ -46,6 +49,7 @@ class CommunicationManager:
         self.taking_part = False
         self.expected_batch_ids = None  # set once a manifest arrives
         self.current_manifest = None
+        self.weights_sent_at = {}  # requester -> time we last sent it the weights
 
     @staticmethod
     def _detect_own_ip(introduction_ip:str) -> str:
@@ -90,14 +94,14 @@ class CommunicationManager:
                 print(f"CM {self.id}: ZMQ Error connecting DEALER for model request: {e}")
                 return
         while not self.model_manager.init_weights.is_set() and not self.stop_event.is_set():
-            print("Waiting for initial model weights")
+            print("Requesting initial model weights")
             try:
                 dealer_socket.send_string("hello")
             except zmq.error.Again:
                 print(f"{self.id} failed to send 'hello' to {target_node_id}: socket not ready.")
             except zmq.error.ZMQError as e:
                 print(f"{self.id} ZMQ Error sending 'hello' to {target_node_id}: {e}")
-            time.sleep(1)
+            self.model_manager.init_weights.wait(self.WEIGHT_RESEND_S)
 
     def _serialise_numpy_array(self,array:np.ndarray) -> TensorInfo:
         return TensorInfo(
@@ -245,7 +249,11 @@ class CommunicationManager:
                         text = protobuf_payload.decode('utf-8')
                         if text.lower() == "hello":
                             if self.model_manager is None:
-                                continue  # model not loaded yet, the requester retries every second
+                                continue  # model not loaded yet, the requester retries
+                            now = time.time()
+                            if now - self.weights_sent_at.get(sender_identity, 0) < self.WEIGHT_RESEND_S:
+                                continue  # a copy is probably still in flight
+                            self.weights_sent_at[sender_identity] = now
                             print("Model weight request received", sender_identity)
                             self.sync_initial_weights(sender_identity)
                             continue
@@ -259,9 +267,11 @@ class CommunicationManager:
                         self.data_manager.process_data_from_node(sender_identity, received_data_proto)
                         self._check_data_complete()
                     elif received_data_proto.data_type == Data.MODEL_STATE:
-                        self.routing_table.table[self.id]["All Reduce Phase"] = self.gradient_manager.all_reduce_phase_mapping["REDUCE_SCATTER"]
-                        self.routing_table.table[self.id]["Ready for barrier"] = False
-                        model = self.model_manager.process_weights_from_node(sender_identity, received_data_proto)
+                        # Only the first copy counts. Later copies (answers to repeated hellos on a slow link)
+                        # would overwrite the weights in place while training runs.
+                        if self.model_manager is None or self.model_manager.init_weights.is_set():
+                            continue
+                        self.model_manager.process_weights_from_node(sender_identity, received_data_proto)
                         self.model_manager.init_weights.set()
                     elif received_data_proto.data_type == Data.GRADIENT:
                         self.gradient_manager.process_gradient_from_node(sender_identity=sender_identity,data_proto=received_data_proto)
