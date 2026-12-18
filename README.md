@@ -5,7 +5,7 @@ NexusRing trains one PyTorch model on several machines at once, without a centra
 - **Discovery:** nodes find each other through heartbeats and gossip. You only give each node the IP of one starting node.
 - **Data:** the main node splits the dataset across the nodes with consistent hashing and sends each node its batches.
 - **Training:** nodes with fewer batches keep joining each round with weight 0, so no data is dropped and the average stays correct.
-- **Failures:** if a node dies, the others notice within about 20 s, drop it and carry on with a smaller ring.
+- **Failures:** if a node dies, the others notice within about 30 s, drop it and carry on with a smaller ring.
 
 The code was tested with 2 to 5 nodes on one Mac and with 2 MacBooks on the same Wi-Fi.
 

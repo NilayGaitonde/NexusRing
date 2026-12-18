@@ -16,8 +16,8 @@ class RoutingTable:
             ip (str): The IP address of the local node.
     """
     # A node whose entry hasn't advanced for this many seconds is treated as dead.
-    # Heartbeats go out every 0-4 s and gossip every 1-3 s, so this leaves a wide margin.
-    STALE_AFTER = 20.0
+    # Heartbeats go out every 0-4 s, gossip every 1-3 s, and every data message also counts (touch()).
+    STALE_AFTER = 30.0
 
     def __init__(self,own_uuid:str,heartbeat_port:int,data_port:int,request_port:int,ip:str,is_main_node:bool=False):
         """
@@ -69,6 +69,14 @@ class RoutingTable:
         # Remove the nodes that haven't been updated for a while
         # self.cleanup()
         
+    def touch(self, node_id:str) -> None:
+        """Records that a message just arrived from node_id. Any message proves the node is alive,
+        so a link busy with gradients can't make a working node look dead."""
+        with self.lock:
+            info = self.table.get(node_id)
+            if info is not None:
+                info["Timestamp"] = time.time()
+
     def is_alive(self, node_id:str) -> bool:
         """True if the node is in the table, not departing (even seqn) and was heard from recently."""
         with self.lock:

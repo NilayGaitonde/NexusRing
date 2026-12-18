@@ -243,6 +243,7 @@ class CommunicationManager:
                     
                     sender_identity = message_parts[0].decode('utf-8')
                     protobuf_payload = message_parts[1]
+                    self.routing_table.touch(sender_identity)
 
                     # Check for "hello" weight-sync request before protobuf parsing
                     try:

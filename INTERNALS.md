@@ -11,7 +11,7 @@
 | 5 | `gossip_thread` | `Node.discovery()` | `CM._gossip_thread()` | DEALER sockets (one per peer). Periodically sends this node's full routing table to all known live peers (1–3 second random interval). On shutdown, sends one final gossip with odd seqn number (= departing). |
 | 6 | `data_receiver_thread` | `Node.discovery()` | `CM._data_receiver_loop()` | ROUTER socket on data port. Receives four types of messages: `DATA_CHUNK` (training data batches), `MODEL_STATE` (serialized model weights), `GRADIENT` (ring all-reduce chunks), and raw `"hello"` strings (weight-sync requests). |
 
-**Shutdown:** `Node.shutdown()` waits 3 s so peers can finish the last round, sets `stop_event`, and joins the discovery thread, which joins threads 2–6. Every receive loop polls with a 1 s timeout so it notices `stop_event`. Sockets close with a bounded linger, so a gone peer can't block exit. The gossip thread sends a final message with an odd seqn number so peers drop this node at once instead of waiting 20 s.
+**Shutdown:** `Node.shutdown()` waits 3 s so peers can finish the last round, sets `stop_event`, and joins the discovery thread, which joins threads 2–6. Every receive loop polls with a 1 s timeout so it notices `stop_event`. Sockets close with a bounded linger, so a gone peer can't block exit. The gossip thread sends a final message with an odd seqn number so peers drop this node at once instead of waiting 30 s.
 
 ---
 
@@ -118,7 +118,7 @@ Run `python test_allreduce.py` to check the algorithm without sockets.
 
 ## Node Failure Handling
 
-- A node counts as dead when it left (odd seqn), disappeared from the routing table, or its entry hasn't advanced for `RoutingTable.STALE_AFTER` (20 s). Timestamps are set from the local clock when new information arrives, so clock differences between machines don't matter. `RoutingTable.is_alive()` does the check.
+- A node counts as dead when it left (odd seqn), disappeared from the routing table, or nothing has arrived from it (heartbeat, gossip or any data message) for `RoutingTable.STALE_AFTER` (30 s). Timestamps are set from the local clock when new information arrives, so clock differences between machines don't matter. `RoutingTable.is_alive()` does the check.
 - `Node.share_gradients()` checks peers while it waits for each chunk. When a participant is gone it is added to `GradientManager.dead_nodes` (permanently), its data socket is closed, and the round restarts on a smaller ring. Every ring has a `ring_id` (CRC32 of the sorted node IDs) in the chunk metadata. Chunks from a different ring are buffered and dropped once the round is over.
 - Gossip stops sending to stale peers and closes their sockets. With fewer than 2 nodes left, the local gradients are used unchanged.
 - The dead node's data batches are not reassigned, so training continues on the remaining data.
