@@ -3,7 +3,8 @@ Trains Karpathy's nanoGPT (the Shakespeare character model) with NexusRing, one 
 
 Uses nanoGPT's own model.py, unchanged, from a clone, and the settings of its
 config/train_shakespeare_char.py: 6 layers, 6 heads, 384 wide, context 256, dropout 0.2, bias off,
-AdamW (lr 1e-3, betas 0.9/0.99, weight decay 0.1), 100 warmup steps, cosine decay to 1e-4, grad clip 1.0.
+AdamW (lr 1e-3, betas 0.9/0.99, weight decay 0.1), warmup (100 steps, or 10% of ITERS if shorter),
+cosine decay to 1e-4, grad clip 1.0.
 
 Setup on every machine:
     git clone https://github.com/karpathy/nanoGPT.git ~/Documents/Projects/nanoGPT
@@ -51,7 +52,9 @@ EVAL_ITERS = 20
 BLOCK = 256
 VOCAB = 65  # shakespeare_char; checked against meta.pkl on the main node
 SHARDS = 64
-LR, MIN_LR, WARMUP, WEIGHT_DECAY, BETAS, GRAD_CLIP = 1e-3, 1e-4, 100, 1e-1, (0.9, 0.99), 1.0
+LR, MIN_LR, WEIGHT_DECAY, BETAS, GRAD_CLIP = 1e-3, 1e-4, 1e-1, (0.9, 0.99), 1.0
+# nanoGPT warms up for 100 of its 5000 steps. Short runs warm up for 10% of ITERS so they still reach LR.
+WARMUP = max(1, min(100, ITERS // 10))
 DATA_DIR = os.path.join(NANOGPT_DIR, "data", "shakespeare_char")
 
 node = Node(heartbeat_thread_port=int(sys.argv[1]), router_thread_port=int(sys.argv[2]),
@@ -129,7 +132,7 @@ def sync():
 
 
 optimizer = model.configure_optimizers(WEIGHT_DECAY, LR, BETAS, device.type)
-print(f"{ITERS} steps of {ACCUM} x {BATCH} sequences per node, all-reduce once per step")
+print(f"{ITERS} steps of {ACCUM} x {BATCH} sequences per node, all-reduce once per step, {WARMUP} warmup steps")
 if val is not None:
     print(f"step 0: val loss {val_loss():.4f}")
 compute_s = comm_s = 0.0
