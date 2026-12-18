@@ -66,7 +66,21 @@ With them running, A swapped and stalled for over 300 s in one step.
   laptop B by itself would do about 51 sequences/s and laptop A about 28. **Over this Wi-Fi, two laptops
   were slower than laptop B alone**: the network costs more than the second GPU adds.
 
+### Longer accumulation (`BATCH=32 ACCUM=16 ITERS=13`, after the warmup change)
+
+13 steps of 512 sequences per laptop: about the same data as the 50-step run, with a quarter of the transfers.
+The sample was still gibberish (final checksum 4978.092854702594). 13 weight updates are too few, however
+large the batch: the number of optimizer steps limits learning more than the batch size does. Timing for
+this run was not recorded.
+
+For readable text, the model needs to reach a validation loss of about 1.6–1.7. nanoGPT's reference run
+uses 5000 steps of 64 sequences (320,000 sequences) to reach 1.47. Our runs so far covered about 13,000.
+Estimate: about 500 steps at `BATCH=32 ACCUM=4` over this Wi-Fi (about 1.5 h), or 25–45 min on laptop B
+alone with nanoGPT's own train.py. These are estimates from nanoGPT's published runs, not measurements.
+
 ## Not measured yet
 
+- The all-reduce microbenchmark over Wi-Fi, NexusRing against Gloo, to separate the link's speed from
+  NexusRing's own overhead.
 - A faster link between the laptops (Thunderbolt Bridge or Ethernet).
 - Killing a rank mid-training.
