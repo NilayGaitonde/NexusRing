@@ -44,8 +44,29 @@ needs NVIDIA GPUs.
 The loss differences come from the data split. DDP gave each rank 200 batches in order; NexusRing hashed
 them 196 / 204. They are not a quality difference.
 
+## nanoGPT over Wi-Fi, two MacBook Air M1 (8 GB)
+
+`train_nanogpt.py`, Shakespeare char config (10,745,088 parameters, 41 MB of gradients per all-reduce),
+`BATCH=32 ACCUM=4 ITERS=50`, MPS on both laptops, same 5 GHz 802.11ax network.
+Laptop A also ran Docker (Pi-hole, Immich Postgres and Redis); qBittorrent and Immich ML/server were stopped.
+With them running, A swapped and stalled for over 300 s in one step.
+
+| | Laptop A (Node1) | Laptop B (Node2) |
+|---|---|---|
+| Compute per step (4 × 32 sequences) | 4.6 s | 2.5 s |
+| All-reduce per step, including waiting | 6.2 s | 8.4 s |
+| Time per step | 10.9 s | 10.9 s |
+| All-reduce share of the time | 56% | 77% |
+
+- Validation loss 4.284 → 2.493 in 50 steps. Final weight checksums 4967.64271157577 and 4967.642712398442
+  (relative difference 2e-10, float rounding on two GPUs).
+- B's all-reduce includes about 2 s of waiting for A's slower compute. The network part is about 6.2 s:
+  each laptop sends and receives 41 MB, so about 6.6 MB/s each way.
+- Throughput: 256 sequences per 10.9 s step = 23 sequences/s for the pair. From the compute times alone,
+  laptop B by itself would do about 51 sequences/s and laptop A about 28. **Over this Wi-Fi, two laptops
+  were slower than laptop B alone**: the network costs more than the second GPU adds.
+
 ## Not measured yet
 
-- Two machines over Wi-Fi (commands in the script docstrings).
-- A larger model, where communication starts to dominate.
+- A faster link between the laptops (Thunderbolt Bridge or Ethernet).
 - Killing a rank mid-training.
